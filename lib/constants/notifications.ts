@@ -39,6 +39,19 @@ export const NOTIFICATION_TYPES = {
   PARTNER_BOOKING_STATUS_CHANGED: "partner.booking_status_changed",
   PARTNER_BOOKING_COMPLETED: "partner.booking_completed",
   PARTNER_PRICING_UPDATED: "partner.pricing_updated",
+
+  // Support tickets (staff audience)
+  TICKET_CREATED: "ticket.created",
+  TICKET_ASSIGNED: "ticket.assigned",
+
+  // Appointment-first booking
+  APPOINTMENT_CONFIRMED: "appointment.confirmed",
+  APPOINTMENT_RESCHEDULED: "appointment.rescheduled",
+  APPOINTMENT_CANCELLED: "appointment.cancelled",
+  PARTNER_APPOINTMENT_CONFIRMED: "partner.appointment_confirmed",
+  PARTNER_APPOINTMENT_RESCHEDULED: "partner.appointment_rescheduled",
+  PARTNER_APPOINTMENT_CANCELLED: "partner.appointment_cancelled",
+  PARTNER_PAYMENT_REQUESTED: "partner.payment_requested",
 } as const;
 
 export type NotificationType =
@@ -272,6 +285,79 @@ export const NOTIFICATION_DEFINITIONS: Record<
     icon: "Tags",
     optional: false,
   },
+
+  /* ------------------------------ support tickets ---------------------------
+   * Staff-only. Titles and bodies carry the reference and category, never the
+   * customer's message text.
+   */
+  "ticket.created": {
+    type: NOTIFICATION_TYPES.TICKET_CREATED,
+    audience: "staff",
+    defaultChannels: ["in_app", "email"],
+    icon: "LifeBuoy",
+    optional: false,
+  },
+  "ticket.assigned": {
+    type: NOTIFICATION_TYPES.TICKET_ASSIGNED,
+    audience: "staff",
+    defaultChannels: ["in_app"],
+    icon: "UserCheck",
+    optional: false,
+  },
+
+  /* --------------------------- appointment-first ---------------------------
+   * The date and reference only — a portal login is never put in a
+   * notification, on any channel.
+   */
+  "appointment.confirmed": {
+    type: NOTIFICATION_TYPES.APPOINTMENT_CONFIRMED,
+    audience: "customer",
+    defaultChannels: ["in_app", "email", "whatsapp"],
+    icon: "CalendarCheck",
+    optional: false,
+  },
+  "appointment.rescheduled": {
+    type: NOTIFICATION_TYPES.APPOINTMENT_RESCHEDULED,
+    audience: "customer",
+    defaultChannels: ["in_app", "email", "whatsapp"],
+    icon: "CalendarClock",
+    optional: false,
+  },
+  "appointment.cancelled": {
+    type: NOTIFICATION_TYPES.APPOINTMENT_CANCELLED,
+    audience: "customer",
+    defaultChannels: ["in_app", "email"],
+    icon: "CalendarX",
+    optional: false,
+  },
+  "partner.appointment_confirmed": {
+    type: NOTIFICATION_TYPES.PARTNER_APPOINTMENT_CONFIRMED,
+    audience: "customer",
+    defaultChannels: ["in_app", "email", "whatsapp"],
+    icon: "CalendarCheck",
+    optional: false,
+  },
+  "partner.appointment_rescheduled": {
+    type: NOTIFICATION_TYPES.PARTNER_APPOINTMENT_RESCHEDULED,
+    audience: "customer",
+    defaultChannels: ["in_app", "email", "whatsapp"],
+    icon: "CalendarClock",
+    optional: false,
+  },
+  "partner.appointment_cancelled": {
+    type: NOTIFICATION_TYPES.PARTNER_APPOINTMENT_CANCELLED,
+    audience: "customer",
+    defaultChannels: ["in_app", "email"],
+    icon: "CalendarX",
+    optional: false,
+  },
+  "partner.payment_requested": {
+    type: NOTIFICATION_TYPES.PARTNER_PAYMENT_REQUESTED,
+    audience: "customer",
+    defaultChannels: ["in_app", "email", "whatsapp"],
+    icon: "Receipt",
+    optional: false,
+  },
 };
 
 /* ------------------------------ dedupe keys ------------------------------ */
@@ -319,6 +405,19 @@ export const dedupeKeys = {
     `partner:docreq:${requestId}`,
   partnerPricingUpdated: (partnerId: string, stamp: string) =>
     `partner:${partnerId}:pricing:${stamp}`,
+
+  /* ------------------------------ appointments ------------------------------
+   * `version` is part of every key: a reschedule is a new real-world event and
+   * must not be swallowed by the confirmation's key.
+   */
+  appointmentConfirmed: (applicationId: string, version: number) =>
+    `appt:${applicationId}:confirmed:${version}`,
+  appointmentRescheduled: (applicationId: string, version: number) =>
+    `appt:${applicationId}:rescheduled:${version}`,
+  appointmentCancelled: (applicationId: string, version: number) =>
+    `appt:${applicationId}:cancelled:${version}`,
+  paymentRequested: (applicationId: string, stamp: string | number) =>
+    `payment:${applicationId}:requested:${stamp}`,
 };
 
 /** `YYYY-MM-DD` in IST, used to make daily cron keys stable. */

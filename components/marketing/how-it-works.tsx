@@ -35,7 +35,7 @@ export const HOW_IT_WORKS_STEPS: HowItWorksStep[] = [
   },
   {
     number: "02",
-    title: "Complete Your Application",
+    title: "Complete Your Booking",
     body: "Fill in your details once. We check the form before anything is submitted.",
     detail:
       "Your progress is saved as you go, so you can stop and come back. Our team reviews what you have entered and tells you plainly if something needs changing.",
@@ -51,7 +51,7 @@ export const HOW_IT_WORKS_STEPS: HowItWorksStep[] = [
   },
   {
     number: "04",
-    title: "Track Your Application",
+    title: "Track Your Booking",
     body: "Follow every stage from your dashboard, with updates recorded in one place.",
     detail:
       "You can see exactly where your application stands and message your assigned team. We will tell you what has happened and what is next, without promising an outcome we do not control.",

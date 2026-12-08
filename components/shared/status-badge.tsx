@@ -1,6 +1,8 @@
 import { cn } from "@/lib/utils";
 import {
   APPLICATION_STATUS_CONFIG,
+  APPOINTMENT_STATUS_CONFIG,
+  type AppointmentStatusValue,
   CONVERSATION_STATUS_CONFIG,
   DOCUMENT_STATUS_CONFIG,
   LEAD_STATUS_CONFIG,
@@ -20,6 +22,12 @@ import {
   type PartnerDocumentStatus,
   type PartnerStatus,
 } from "@/lib/constants/partners";
+import {
+  TICKET_PRIORITY_CONFIG,
+  TICKET_STATUS_CONFIG,
+  type TicketPriority,
+  type TicketStatus,
+} from "@/lib/constants/tickets";
 
 /**
  * One badge component for every status vocabulary in the product, so a status
@@ -79,6 +87,15 @@ export function ApplicationStatusBadge({
   );
 }
 
+export function AppointmentStatusBadge({
+  status,
+  ...rest
+}: BaseProps & { status: AppointmentStatusValue }) {
+  const config = APPOINTMENT_STATUS_CONFIG[status];
+  if (!config) return <Badge label={status} tone="neutral" {...rest} />;
+  return <Badge label={config.label} tone={config.tone} {...rest} />;
+}
+
 export function PaymentStatusBadge({
   status,
   ...rest
@@ -112,6 +129,26 @@ export function ConversationStatusBadge({
 }: BaseProps & { status: ConversationStatusValue }) {
   const config = CONVERSATION_STATUS_CONFIG[status];
   if (!config) return <Badge label={status} tone="neutral" {...rest} />;
+  return <Badge label={config.label} tone={config.tone} {...rest} />;
+}
+
+/* ----------------------------- support tickets ---------------------------- */
+
+export function TicketStatusBadge({
+  status,
+  ...rest
+}: BaseProps & { status: TicketStatus }) {
+  const config = TICKET_STATUS_CONFIG[status];
+  if (!config) return <Badge label={status} tone="neutral" {...rest} />;
+  return <Badge label={config.label} tone={config.tone} {...rest} />;
+}
+
+export function TicketPriorityBadge({
+  priority,
+  ...rest
+}: BaseProps & { priority: TicketPriority }) {
+  const config = TICKET_PRIORITY_CONFIG[priority];
+  if (!config) return <Badge label={priority} tone="neutral" {...rest} />;
   return <Badge label={config.label} tone={config.tone} {...rest} />;
 }
 

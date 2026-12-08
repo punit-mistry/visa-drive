@@ -294,7 +294,7 @@ function ThreadSkeleton() {
   );
 }
 
-function MessageBubble({ message }: { message: Message }) {
+export function MessageBubble({ message }: { message: Message }) {
   if (message.authorRole === "system") {
     return (
       <div className="flex justify-center">

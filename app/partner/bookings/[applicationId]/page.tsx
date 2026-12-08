@@ -9,6 +9,7 @@ import {
   ArrowLeft,
   Ban,
   Download,
+  BookmarkPlus,
   FileText,
   Loader2,
   Upload,
@@ -18,9 +19,13 @@ import { toast } from "sonner";
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { AppointmentPreferencesForm } from "@/components/booking/appointment-preferences-form";
+import { AppointmentStatusCard } from "@/components/booking/appointment-status-card";
+import { PortalCredentialsForm } from "@/components/booking/portal-credentials-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
+import { ApplicantForm, missingFor } from "@/components/application/applicant-form";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { FileDropzone } from "@/components/shared/file-dropzone";
 import { PageHeader } from "@/components/shared/page-header";
@@ -60,11 +65,14 @@ export default function PartnerBookingDetailPage() {
 
   const detail = useQuery(api.partnerBookings.getMine, { applicationId });
   const cancelMine = useMutation(api.applications.cancelMine);
+  const setPreferences = useMutation(api.appointments.setAppointmentPreferences);
+  const saveToProfile = useMutation(api.partnerBookings.saveApplicantToCustomerProfile);
 
   const [downloading, setDownloading] = useState<string | null>(null);
   const [uploadTarget, setUploadTarget] = useState<string | null>(null);
   const [uploadTried, setUploadTried] = useState(false);
   const [uploadApplicant, setUploadApplicant] = useState<string | null>(null);
+  const [editingApplicant, setEditingApplicant] = useState<string | null>(null);
 
   const upload = useDocumentUpload({ applicationId });
 
@@ -83,6 +91,11 @@ export default function PartnerBookingDetailPage() {
   const status = application.status as ApplicationStatus;
   const config = APPLICATION_STATUS_CONFIG[status];
   const canUpload = config?.customerCanUpload === true;
+  const appointmentConfirmed = application.appointment?.status === "confirmed";
+  const detailsLocked =
+    appointmentConfirmed ||
+    application.paymentStatus === "paid" ||
+    application.paymentStatus === "partially_paid";
   const canCancel =
     canUpload &&
     (APPLICATION_STATUS_CONFIG[status]?.isTerminal ?? false) === false &&
@@ -169,13 +182,67 @@ export default function PartnerBookingDetailPage() {
         </div>
       )}
 
+      {!application.isDraft && (
+        <AppointmentStatusCard
+          appointment={application.appointment}
+          paymentAvailable={detail.paymentAvailable}
+          amount={{
+            total: application.partnerMargin?.partnerPrice ?? application.pricing.total,
+            currency: application.pricing.currency,
+          }}
+          payHref={`/checkout/${applicationId}`}
+          paid={application.paymentStatus === "paid"}
+        />
+      )}
+
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
+          {application.appointment && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Appointment dates</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <AppointmentPreferencesForm
+                  initial={{
+                    preferredDates: application.appointment.preferredDates,
+                    unavailableDates: application.appointment.unavailableDates,
+                    hasPreviousVisaRejection: application.hasPreviousVisaRejection,
+                    previousVisaRejectionNote: application.previousVisaRejectionNote,
+                  }}
+                  confirmedDate={
+                    appointmentConfirmed ? application.appointment.confirmedDate : undefined
+                  }
+                  locked={appointmentConfirmed}
+                  onSave={(values) => setPreferences({ applicationId, ...values })}
+                />
+              </CardContent>
+            </Card>
+          )}
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Appointment portal login</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <PortalCredentialsForm
+                target={{ kind: "application", applicationId }}
+                allowReveal
+              />
+            </CardContent>
+          </Card>
+
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Travellers</CardTitle>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-3">
+              {detailsLocked && (
+                <p className="rounded-lg border border-border bg-surface p-3 text-xs leading-relaxed text-muted-foreground">
+                  Contact VisaDrive to change details after confirmation or
+                  payment.
+                </p>
+              )}
               {applicants.length === 0 ? (
                 <EmptyState
                   compact
@@ -208,6 +275,58 @@ export default function PartnerBookingDetailPage() {
                           .filter(Boolean)
                           .join(" · ")}
                       </p>
+                      {canUpload && !detailsLocked && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="mt-1 -ml-2"
+                          aria-expanded={editingApplicant === applicant._id}
+                          onClick={() =>
+                            setEditingApplicant(
+                              editingApplicant === applicant._id ? null : applicant._id,
+                            )
+                          }
+                        >
+                          {editingApplicant === applicant._id ? "Close" : "Edit details"}
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="mt-1 -ml-2"
+                        onClick={async () => {
+                          try {
+                            await saveToProfile({
+                              applicationId,
+                              applicantId: applicant._id,
+                            });
+                            toast.success("Saved to the customer's profile.");
+                          } catch (error) {
+                            toast.error(
+                              friendlyError(error, "Could not save to the profile."),
+                            );
+                          }
+                        }}
+                      >
+                        <BookmarkPlus className="size-3.5" aria-hidden />
+                        Save to customer profile
+                      </Button>
+                      {editingApplicant === applicant._id && canUpload && !detailsLocked && (
+                        <div className="mt-3 rounded-xl border border-border bg-surface p-4">
+                          <ApplicantForm
+                            applicationId={applicationId}
+                            applicant={applicant}
+                            requiredFields={
+                              new Set(detail.product?.requiredApplicantFields ?? [])
+                            }
+                            missing={missingFor(
+                              applicant,
+                              new Set(detail.product?.requiredApplicantFields ?? []),
+                            )}
+                            onSaved={() => setEditingApplicant(null)}
+                          />
+                        </div>
+                      )}
                     </li>
                   ))}
                 </ul>

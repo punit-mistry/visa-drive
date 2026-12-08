@@ -4,6 +4,11 @@ const nextConfig: NextConfig = {
   /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
+  experimental: {
+    // Policy for `next upgrade --agent` and upgrade reminders during
+    // `next dev` / `next build`: only flag safe upgrades for security advisories.
+    agentUpgrade: "security",
+  },
   images: {
     // Destination and visa imagery is admin-configured, so only hosts we have
     // deliberately allowed are optimised. `components/marketing/country-image`

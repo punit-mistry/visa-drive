@@ -19,6 +19,12 @@ import {
 } from "./lib/auth";
 import { AUDIT_ACTIONS, recordAudit } from "./lib/audit";
 import { generateReference } from "./lib/references";
+import { applyTravelerToApplication } from "./lib/travellers";
+import {
+  appointmentSummary,
+  isPaymentAvailable,
+  withoutStaffNote,
+} from "./lib/appointments";
 import {
   FINAL_DOCUMENT_KEY,
   collectMissingMandatoryDocuments,
@@ -323,9 +329,10 @@ export const getDraft = query({
     const editor = await requireBookingEditor(ctx, args.applicationId);
     // On a B2B booking the owner is the end traveller; the agent's margin is
     // the agent's business, so only the partner who placed it sees it.
-    const application = editor.viaPartner
-      ? editor.application
-      : withoutMargin(editor.application);
+    // The applicant side never sees the office's internal appointment note.
+    const application = withoutStaffNote(
+      editor.viaPartner ? editor.application : withoutMargin(editor.application),
+    );
 
     const [applicants, documents, product, requirements, destination] =
       await Promise.all([
@@ -375,7 +382,7 @@ export const listMyDrafts = query({
       )
       .order("desc")
       .take(25);
-    return drafts.map(withoutMargin);
+    return drafts.map((d) => withoutStaffNote(withoutMargin(d)));
   },
 });
 
@@ -405,6 +412,66 @@ function missingApplicantFields(
 }
 
 /**
+ * Give a partner booking its applicants at submit time. The wizard never asks
+ * for travellers: they are the customer's saved profiles (up to the selected
+ * count), or — when there are none — the customer themselves, by name. The
+ * traveller count is then set to what was actually created, never padded with
+ * invented "Traveller 2" rows.
+ */
+async function seedPartnerApplicants(
+  ctx: MutationCtx,
+  application: Doc<"applications">,
+  partnerCustomer: Doc<"partnerCustomers">,
+): Promise<void> {
+  const saved = (
+    await ctx.db
+      .query("travelers")
+      .withIndex("by_partnerCustomer", (q) =>
+        q.eq("partnerCustomerId", partnerCustomer._id),
+      )
+      .order("asc")
+      .take(20)
+  )
+    .filter((t) => t.partnerId === partnerCustomer.partnerId)
+    .slice(0, Math.max(1, application.travellerCount));
+
+  let created = 0;
+  for (const traveler of saved) {
+    await applyTravelerToApplication(ctx, {
+      traveler,
+      application,
+      isPrimary: created === 0,
+    });
+    created += 1;
+  }
+
+  if (created === 0) {
+    const parts = partnerCustomer.fullName.trim().split(/\s+/).filter(Boolean);
+    const now = Date.now();
+    await ctx.db.insert("applicants", {
+      applicationId: application._id,
+      userId: application.userId,
+      isPrimary: true,
+      orderIndex: 0,
+      firstName: parts.length > 1 ? parts.slice(0, -1).join(" ") : (parts[0] ?? "Customer"),
+      // A single-name customer has no surname to split off; "-" keeps the
+      // record valid and is corrected from the customer page afterwards.
+      lastName: parts.length > 1 ? parts[parts.length - 1] : "-",
+      email: partnerCustomer.email,
+      phone: partnerCustomer.phone,
+      createdAt: now,
+      updatedAt: now,
+    });
+    created = 1;
+  }
+
+  await ctx.db.patch(application._id, {
+    travellerCount: created,
+    updatedAt: Date.now(),
+  });
+}
+
+/**
  * Submit a draft.
  *
  * Refuses with a structured `ConvexError` listing exactly what is missing so
@@ -422,7 +489,13 @@ export const submit = mutation({
     referenceId: v.string(),
     status: applicationStatus,
     paymentStatus,
+    /**
+     * Always false now: payment is requested AFTER staff confirm the
+     * appointment (see `appointments.confirmAppointment`). Kept for older
+     * clients; new ones read `awaitingAppointment`.
+     */
     requiresPayment: v.boolean(),
+    awaitingAppointment: v.boolean(),
     total: v.number(),
   }),
   handler: async (ctx, args) => {
@@ -437,9 +510,9 @@ export const submit = mutation({
         referenceId: application.referenceId,
         status: application.status,
         paymentStatus: application.paymentStatus,
-        requiresPayment:
-          application.paymentMode === "pay_now" &&
-          application.paymentStatus !== "paid",
+        requiresPayment: false,
+        awaitingAppointment:
+          application.appointment?.status === "awaiting_confirmation",
         total: application.pricing.total,
       };
     }
@@ -447,13 +520,55 @@ export const submit = mutation({
     const now = Date.now();
     const product = await ctx.db.get(application.visaProductId);
     if (!product) authError("NOT_FOUND", "This visa service is no longer available.");
+    // A product hidden since the draft was started is not bookable.
+    if (!product.isPublished) {
+      throw new ConvexError({
+        code: "PRODUCT_UNAVAILABLE",
+        message: "This visa service is not currently open for applications.",
+      });
+    }
 
-    const applicants = await ctx.db
-      .query("applicants")
-      .withIndex("by_application_order", (q) =>
-        q.eq("applicationId", args.applicationId),
-      )
-      .collect();
+    const isPartnerBooking = editor.viaPartner && !!editor.partner;
+
+    const loadApplicants = () =>
+      ctx.db
+        .query("applicants")
+        .withIndex("by_application_order", (q) =>
+          q.eq("applicationId", args.applicationId),
+        )
+        .collect();
+    let applicants = await loadApplicants();
+
+    // A partner booking never collects travellers in the wizard: they come
+    // from the customer's saved profiles (or the customer's own name).
+    let partnerCredentialId: Id<"appointmentCredentials"> | undefined;
+    if (isPartnerBooking && editor.partner) {
+      const partnerCustomer = await ctx.db
+        .query("partnerCustomers")
+        .withIndex("by_partner_user", (q) =>
+          q.eq("partnerId", editor.partner!._id).eq("userId", application.userId),
+        )
+        .first();
+
+      if (applicants.length === 0 && partnerCustomer) {
+        await seedPartnerApplicants(ctx, application, partnerCustomer);
+        applicants = await loadApplicants();
+      }
+
+      partnerCredentialId = application.portalCredentialId;
+      if (!partnerCredentialId && partnerCustomer) {
+        const stored = await ctx.db
+          .query("appointmentCredentials")
+          .withIndex("by_partnerCustomer", (q) =>
+            q.eq("partnerCustomerId", partnerCustomer._id),
+          )
+          .first();
+        if (stored) {
+          partnerCredentialId = stored._id;
+          await ctx.db.patch(application._id, { portalCredentialId: stored._id });
+        }
+      }
+    }
 
     /* ----------------------------- completeness ---------------------------- */
 
@@ -472,7 +587,11 @@ export const submit = mutation({
         missingFields: [...BASE_APPLICANT_FIELDS],
       });
     }
-    if (applicants.length > 0 && applicants.length !== application.travellerCount) {
+    if (
+      !isPartnerBooking &&
+      applicants.length > 0 &&
+      applicants.length !== application.travellerCount
+    ) {
       problems.push(
         `You selected ${application.travellerCount} traveller(s) but added ${applicants.length}.`,
       );
@@ -482,9 +601,11 @@ export const submit = mutation({
     }
 
     for (const applicant of applicants) {
+      // Partner bookings need only a name here; passport details and the
+      // product's required fields are collected after submission.
       const missing = missingApplicantFields(
         applicant,
-        product.requiredApplicantFields,
+        isPartnerBooking ? [] : product.requiredApplicantFields,
       );
       if (missing.length > 0) {
         applicantIssues.push({
@@ -495,11 +616,19 @@ export const submit = mutation({
       }
     }
 
-    const missingDocuments = await collectMissingMandatoryDocuments(
-      ctx,
-      application,
-      applicants,
-    );
+    const missingDocuments = isPartnerBooking
+      ? []
+      : await collectMissingMandatoryDocuments(ctx, application, applicants);
+
+    if (isPartnerBooking && !partnerCredentialId) {
+      problems.push("Add the appointment portal login");
+    }
+
+    // Appointment-first: staff cannot pick a date without the customer's
+    // preferences. (Legacy rows with no appointment are never drafts again.)
+    if ((application.appointment?.preferredDates.length ?? 0) < 1) {
+      problems.push("Choose at least one preferred appointment date");
+    }
 
     const termsAccepted =
       args.acceptTerms === true || application.termsAcceptedAt !== undefined;
@@ -558,6 +687,12 @@ export const submit = mutation({
       paymentStatus: nextPaymentStatus,
       pricing,
       ...(partnerMargin ? { partnerMargin } : {}),
+      // Staff pick the date from the preferences; payment follows confirmation.
+      appointment: {
+        ...application.appointment!,
+        status: "awaiting_confirmation" as const,
+        updatedAt: now,
+      },
       travellerCount: applicants.length,
       isDraft: false,
       currentStep: Math.max(application.currentStep, 5),
@@ -623,8 +758,8 @@ export const submit = mutation({
       referenceId: submitted.referenceId,
       status: submitted.status,
       paymentStatus: submitted.paymentStatus,
-      requiresPayment:
-        submitted.paymentMode === "pay_now" && nextPaymentStatus === "unpaid",
+      requiresPayment: false,
+      awaitingAppointment: true,
       total: pricing.total,
     };
   },
@@ -653,7 +788,20 @@ export const listMine = query({
 
     const result = await stream.paginate(args.paginationOpts);
     // The caller owns these rows as the traveller; never the agent's margin.
-    return { ...result, page: result.page.map(withoutMargin) };
+    // Light appointment view: status, date and preferred count — never the
+    // staff note (the full `appointment` object is replaced by the summary).
+    return {
+      ...result,
+      page: result.page.map((a) => {
+        const { appointment: _appointment, ...row } = withoutMargin(a);
+        void _appointment;
+        return {
+          ...row,
+          appointment: appointmentSummary(a),
+          paymentAvailable: isPaymentAvailable(a),
+        };
+      }),
+    };
   },
 });
 
@@ -711,8 +859,14 @@ async function applicationDetail(
         .take(50),
     ]);
 
+  const shaped = opts.includeMargin ? application : withoutMargin(application);
+
   return {
-    application: opts.includeMargin ? application : withoutMargin(application),
+    // `staffNote` is internal: only a staff read keeps it.
+    application: opts.includeInternal ? shaped : withoutStaffNote(shaped),
+    // True when this booking can be paid online right now (appointment
+    // confirmed, or a legacy booking with no appointment record).
+    paymentAvailable: isPaymentAvailable(application),
     applicants,
     documents,
     documentRequests,
@@ -835,6 +989,8 @@ const adminFilterArgs = {
   paymentStatus: v.optional(paymentStatus),
   destinationId: v.optional(v.id("destinations")),
   assignedAgentId: v.optional(v.id("users")),
+  /** Only bookings placed by this partner. Needs `partner:view`. */
+  partnerId: v.optional(v.id("partners")),
   dateFrom: v.optional(v.number()),
   dateTo: v.optional(v.number()),
   sort: v.optional(v.union(v.literal("newest"), v.literal("oldest"))),
@@ -847,6 +1003,7 @@ type AdminFilters = {
   paymentStatus?: Doc<"applications">["paymentStatus"];
   destinationId?: Id<"destinations">;
   assignedAgentId?: Id<"users">;
+  partnerId?: Id<"partners">;
   dateFrom?: number;
   dateTo?: number;
   sort?: "newest" | "oldest";
@@ -882,6 +1039,23 @@ function adminStream(ctx: QueryCtx, filters: AdminFilters) {
       .withIndex("by_assignedAgentId", (q) =>
         q.eq("assignedAgentId", assignedAgentId),
       )
+      .order(filters.sort === "oldest" ? "asc" : "desc");
+  }
+
+  if (filters.partnerId) {
+    const partnerId = filters.partnerId;
+    return ctx.db
+      .query("applications")
+      .withIndex("by_partner_createdAt", (q) => {
+        let r = q.eq("partnerId", partnerId);
+        if (filters.dateFrom !== undefined) {
+          r = r.gte("createdAt", filters.dateFrom) as typeof r;
+        }
+        if (filters.dateTo !== undefined) {
+          r = r.lte("createdAt", filters.dateTo) as typeof r;
+        }
+        return r;
+      })
       .order(filters.sort === "oldest" ? "asc" : "desc");
   }
 
@@ -958,6 +1132,10 @@ function applyLeftoverFilters(
   if (assignedAgentId) {
     s = s.filter((q) => q.eq(q.field("assignedAgentId"), assignedAgentId));
   }
+  if (filters.partnerId) {
+    const partnerId = filters.partnerId;
+    s = s.filter((q) => q.eq(q.field("partnerId"), partnerId));
+  }
   if (!options.indexedDates && dateFrom !== undefined) {
     s = s.filter((q) => q.gte(q.field("createdAt"), dateFrom));
   }
@@ -973,6 +1151,7 @@ function streamOptions(filters: AdminFilters) {
   const usingStatusIndex =
     !usingSearch &&
     !filters.assignedAgentId &&
+    !filters.partnerId &&
     !filters.destinationId &&
     !!filters.status;
   const usingDateIndex =
@@ -988,7 +1167,10 @@ function streamOptions(filters: AdminFilters) {
 export const listForAdmin = query({
   args: { paginationOpts: paginationOptsValidator, ...adminFilterArgs },
   handler: async (ctx, args) => {
-    await requirePermission(ctx, PERMISSIONS.APPLICATION_VIEW_ALL);
+    const staff = await requirePermission(ctx, PERMISSIONS.APPLICATION_VIEW_ALL);
+    if (args.partnerId && !staff.permissions.has(PERMISSIONS.PARTNER_VIEW)) {
+      authError("FORBIDDEN", "You do not have access to partner bookings.");
+    }
     const filters = args as AdminFilters;
     const options = streamOptions(filters);
     const stream = applyLeftoverFilters(

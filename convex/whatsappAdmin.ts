@@ -5,12 +5,10 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import { recordAudit } from "./lib/audit";
 import { requirePermission } from "./lib/auth";
 import { readSetting } from "./lib/settings";
-import { queueOutbound } from "./lib/whatsappOutbound";
+import { sendStaffWhatsAppReply } from "./lib/whatsappReply";
 import { SETTINGS_DEFAULTS } from "./appSettings";
 import { PERMISSIONS, isStaffRole } from "../lib/constants/roles";
-import { textMessage } from "../lib/whatsapp/builders";
-import { checkSendPolicy, readWhatsAppEnv } from "../lib/whatsapp/policy";
-import { z } from "zod";
+import { readWhatsAppEnv } from "../lib/whatsapp/policy";
 
 /* ============================================================================
  * WhatsApp staff surface (backend only; the inbox UI comes later).
@@ -34,7 +32,6 @@ const conversationStatusArg = v.union(
 );
 
 const BOT_SETTING_KEY = "integrations.whatsappBotEnabled";
-const replySchema = z.string().min(1).max(4096);
 
 function notFound(): never {
   throw new ConvexError({ code: "NOT_FOUND", message: "Conversation not found." });
@@ -120,8 +117,24 @@ export const listConversations = query({
 export const getConversation = query({
   args: { conversationId: v.id("conversations") },
   handler: async (ctx, args) => {
-    await requirePermission(ctx, PERMISSIONS.WHATSAPP_VIEW);
+    const staff = await requirePermission(ctx, PERMISSIONS.WHATSAPP_VIEW);
     const { conversation, contact } = await loadWhatsAppConversation(ctx, args.conversationId);
+
+    // Support tickets raised from this contact, for staff who may see tickets.
+    const tickets = staff.permissions.has(PERMISSIONS.TICKET_VIEW)
+      ? (
+          await ctx.db
+            .query("supportTickets")
+            .withIndex("by_whatsappContactId", (q) => q.eq("whatsappContactId", contact._id))
+            .order("desc")
+            .take(10)
+        ).map((t) => ({
+          _id: t._id,
+          referenceId: t.referenceId,
+          status: t.status,
+          subject: t.subject,
+        }))
+      : [];
 
     // Staff see internal notes too; newest 300, returned oldest first.
     const recent = await ctx.db
@@ -146,6 +159,7 @@ export const getConversation = query({
         lastInboundAt: contact.lastInboundAt ?? null,
       },
       messages: recent.reverse(),
+      tickets,
       enquiry: enquiry
         ? {
             _id: enquiry._id,
@@ -208,36 +222,15 @@ export const sendReply = mutation({
   returns: v.object({ messageId: v.id("messages") }),
   handler: async (ctx, args) => {
     const staff = await requirePermission(ctx, PERMISSIONS.CONVERSATION_REPLY);
-    const parsed = replySchema.safeParse(
-      args.body.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim(),
-    );
-    if (!parsed.success) {
-      throw new ConvexError({
-        code: "VALIDATION",
-        message: "A reply must be between 1 and 4096 characters.",
-      });
-    }
     const { conversation, contact } = await loadWhatsAppConversation(ctx, args.conversationId);
 
-    // Refuse before anything is inserted so staff get the reason immediately.
-    const decision = checkSendPolicy({
-      waId: contact.waId,
-      optedOut: contact.optedOut,
-      lastInboundAt: contact.lastInboundAt,
-      now: Date.now(),
-      env: readWhatsAppEnv(process.env),
-    });
-    if (!decision.ok) {
-      throw new ConvexError({ code: decision.code, message: decision.message });
-    }
-
-    const [messageId] = await queueOutbound(ctx, {
-      conversationId: conversation._id,
-      contactId: contact._id,
-      messages: [{ payload: textMessage(parsed.data) }],
-      authorRole: "staff",
-      authorName: staff.user.fullName,
-      authorUserId: staff.user._id,
+    // Validation, opt-out / demo / 24h-window policy and queueing live in the
+    // shared helper so ticket replies behave identically.
+    const messageId = await sendStaffWhatsAppReply(ctx, {
+      staff: staff.user,
+      conversation,
+      contact,
+      body: args.body,
     });
 
     await recordAudit(ctx, {

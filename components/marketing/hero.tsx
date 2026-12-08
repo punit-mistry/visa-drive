@@ -105,13 +105,13 @@ export function Hero() {
               {...rise(0)}
               className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-white/55"
             >
-              <span>Visa applications</span>
+              <span>Visa appointments</span>
               <span aria-hidden className="h-px w-6 bg-white/25" />
               <span>Khar West · Mumbai</span>
             </p>
 
             <h1 {...rise(1)} className="display-hero mt-4 max-w-[15ch] text-white">
-              Apply for your visa.
+              Book your visa appointment date.
               <br />
               <span className="text-brand">We handle the rest.</span>
             </h1>

@@ -31,6 +31,7 @@ import {
   requireText,
   resolvePartnerQuote,
 } from "./lib/partners";
+import { isPaymentAvailable } from "./lib/appointments";
 import { PERMISSIONS } from "../lib/constants/roles";
 import {
   MAX_MARKUP_PERCENT,
@@ -134,9 +135,13 @@ function normaliseBusiness(input: BusinessInput) {
   return {
     agencyName: requireText(input.agencyName, "Agency name", { min: 2, max: 160 }),
     businessType: input.businessType,
-    gstNumber,
-    panNumber: cleanText(input.panNumber, 20)?.toUpperCase(),
-    website,
+    // Only present when supplied: a patch with `undefined` would delete the
+    // stored value, and these are no longer collected on the self-service form.
+    ...(input.gstNumber !== undefined ? { gstNumber } : {}),
+    ...(input.panNumber !== undefined
+      ? { panNumber: cleanText(input.panNumber, 20)?.toUpperCase() }
+      : {}),
+    ...(input.website !== undefined ? { website } : {}),
     addressLine1: requireText(input.addressLine1, "Address", { min: 3, max: 200 }),
     addressLine2: cleanText(input.addressLine2, 200),
     city: requireText(input.city, "City", { min: 2, max: 80 }),
@@ -351,12 +356,14 @@ export const updateMyProfile = mutation({
       });
     }
 
+    // GST / PAN / website are no longer collected on the self-service form;
+    // `normaliseBusiness` leaves them out when not supplied, so a save never
+    // blanks values a production record already holds.
     const data = normaliseBusiness(args);
     const now = Date.now();
 
     const identityChanged =
       data.agencyName !== partner.agencyName ||
-      data.gstNumber !== partner.gstNumber ||
       data.businessType !== partner.businessType;
 
     const returnedToReview = partner.status === "approved" && identityChanged;
@@ -1303,7 +1310,10 @@ export const myDashboard = query({
       .order("desc")
       .take(1000);
 
-    const placed = bookings.filter((b) => !b.isDraft);
+    // Same definition as `recountPartner`: a draft is a half-filled form and a
+    // cancelled booking is not business, so neither counts towards volume,
+    // margin or the booking totals.
+    const placed = bookings.filter((b) => !b.isDraft && b.status !== "cancelled");
     const inRange = placed.filter((b) => (b.submittedAt ?? b.createdAt) >= since);
 
     const pendingStatuses = new Set([
@@ -1326,6 +1336,40 @@ export const myDashboard = query({
       (sum, b) => sum + (b.partnerMargin?.marginAmount ?? 0),
       0,
     );
+
+    const customers = await ctx.db
+      .query("partnerCustomers")
+      .withIndex("by_partner_created", (q) => q.eq("partnerId", partner._id))
+      .order("desc")
+      .take(1000);
+    const activeCustomers = customers.filter((c) => !c.isArchived);
+
+    const awaitingDocuments = new Set(["documents_pending", "additional_documents_requested"]);
+    const actionNeeded: {
+      _id: Id<"applications">;
+      referenceId: string;
+      customerName: string;
+      kind: "documents" | "payment";
+      total: number;
+      currency: string;
+    }[] = [];
+    for (const b of placed) {
+      if (actionNeeded.length >= 8) break;
+      const kind = awaitingDocuments.has(b.status)
+        ? "documents"
+        : isPaymentAvailable(b)
+          ? "payment"
+          : null;
+      if (!kind) continue;
+      actionNeeded.push({
+        _id: b._id,
+        referenceId: b.referenceId,
+        customerName: b.customerName,
+        kind,
+        total: b.partnerMargin?.partnerPrice ?? b.pricing.total,
+        currency: b.pricing.currency,
+      });
+    }
 
     // Daily buckets for the trend chart. Built from the rows above rather
     // than a second read, and keyed by IST day so the chart lines up with the
@@ -1350,7 +1394,15 @@ export const myDashboard = query({
     return {
       partner: publicPartnerView(partner),
       kpis: {
+        totalCustomers: activeCustomers.length,
         totalBookings: placed.length,
+        appointmentsAwaiting: placed.filter(
+          (b) => b.appointment?.status === "awaiting_confirmation",
+        ).length,
+        appointmentsConfirmed: placed.filter(
+          (b) => b.appointment?.status === "confirmed",
+        ).length,
+        paymentsPending: placed.filter((b) => isPaymentAvailable(b)).length,
         bookingsInRange: inRange.length,
         pendingApplications: placed.filter((b) => pendingStatuses.has(b.status))
           .length,
@@ -1367,6 +1419,15 @@ export const myDashboard = query({
         day,
         ...value,
       })),
+      recentCustomers: activeCustomers.slice(0, 5).map((c) => ({
+        _id: c._id,
+        fullName: c.fullName,
+        email: c.email,
+        bookingCount: c.bookingCount,
+        lastBookingAt: c.lastBookingAt,
+        createdAt: c.createdAt,
+      })),
+      actionNeeded,
       recentBookings: placed.slice(0, 8).map((b) => ({
         _id: b._id,
         referenceId: b.referenceId,

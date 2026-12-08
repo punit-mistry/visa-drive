@@ -77,6 +77,37 @@ async function decorate(ctx: QueryCtx | MutationCtx, user: Doc<"users">) {
 }
 
 /**
+ * The partners that hold this person as one of their customers. Bounded and
+ * indexed (`partnerCustomers.by_userId`). Partner names are only filled in for
+ * staff who may see partners; everyone else still learns that the person is a
+ * B2B customer, which the customer directory needs for its Type column.
+ */
+async function partnerLinksForUser(
+  ctx: QueryCtx,
+  userId: Id<"users">,
+  includeNames: boolean,
+) {
+  const rows = await ctx.db
+    .query("partnerCustomers")
+    .withIndex("by_userId", (q) => q.eq("userId", userId))
+    .take(10);
+
+  return await Promise.all(
+    rows.map(async (row) => {
+      const partner = includeNames ? await ctx.db.get(row.partnerId) : null;
+      return {
+        partnerCustomerId: row._id,
+        partnerId: includeNames ? row.partnerId : null,
+        partnerName: partner?.agencyName ?? null,
+        reference: includeNames ? (row.reference ?? null) : null,
+        bookingCount: row.bookingCount,
+        isArchived: row.isArchived,
+      };
+    }),
+  );
+}
+
+/**
  * Allocate the next free employee code. `staffProfiles` is an operational
  * table of tens of rows, so a scan is cheaper than maintaining a counter; the
  * uniqueness loop covers manually edited or imported codes.
@@ -215,38 +246,45 @@ export const listCustomers = query({
     sort: v.optional(v.union(v.literal("newest"), v.literal("oldest"))),
   },
   handler: async (ctx, args) => {
-    await requirePermission(ctx, PERMISSIONS.CUSTOMER_VIEW);
+    const staff = await requirePermission(ctx, PERMISSIONS.CUSTOMER_VIEW);
 
     const term = args.search?.trim();
     const status = args.status;
-
-    if (term) {
-      return await ctx.db
-        .query("users")
-        .withSearchIndex("search_users", (q) => {
-          const base = q.search("fullName", term).eq("role", "customer");
-          return status ? base.eq("status", status) : base;
-        })
-        .paginate(args.paginationOpts);
-    }
-
     const order = args.sort === "oldest" ? "asc" : "desc";
 
-    if (status) {
-      return await ctx.db
-        .query("users")
-        .withIndex("by_status_role", (q) =>
-          q.eq("status", status).eq("role", "customer"),
-        )
-        .order(order)
-        .paginate(args.paginationOpts);
-    }
+    const result = term
+      ? await ctx.db
+          .query("users")
+          .withSearchIndex("search_users", (q) => {
+            const base = q.search("fullName", term).eq("role", "customer");
+            return status ? base.eq("status", status) : base;
+          })
+          .paginate(args.paginationOpts)
+      : status
+        ? await ctx.db
+            .query("users")
+            .withIndex("by_status_role", (q) =>
+              q.eq("status", status).eq("role", "customer"),
+            )
+            .order(order)
+            .paginate(args.paginationOpts)
+        : await ctx.db
+            .query("users")
+            .withIndex("by_role", (q) => q.eq("role", "customer"))
+            .order(order)
+            .paginate(args.paginationOpts);
 
-    return await ctx.db
-      .query("users")
-      .withIndex("by_role", (q) => q.eq("role", "customer"))
-      .order(order)
-      .paginate(args.paginationOpts);
+    // B2C and B2B customers share this table; the partnerCustomers join says
+    // which are also held by an agency. One bounded indexed read per row.
+    const includeNames = staff.permissions.has(PERMISSIONS.PARTNER_VIEW);
+    const page = await Promise.all(
+      result.page.map(async (user) => ({
+        ...user,
+        partnerLinks: await partnerLinksForUser(ctx, user._id, includeNames),
+      })),
+    );
+
+    return { ...result, page };
   },
 });
 
@@ -254,7 +292,7 @@ export const listCustomers = query({
 export const customerProfile = query({
   args: { userId: v.id("users") },
   handler: async (ctx, args) => {
-    await requirePermission(ctx, PERMISSIONS.CUSTOMER_VIEW);
+    const staff = await requirePermission(ctx, PERMISSIONS.CUSTOMER_VIEW);
 
     const user = await ctx.db.get(args.userId);
     if (!user) return null;
@@ -288,8 +326,31 @@ export const customerProfile = query({
     const totalPaid = paid.reduce((sum, p) => sum + p.amount, 0);
     const totalRefunded = payments.reduce((sum, p) => sum + p.refundedAmount, 0);
 
+    const documents = await ctx.db
+      .query("documents")
+      .withIndex("by_userId", (q) => q.eq("userId", user._id))
+      .take(500);
+
+    // The frozen partner margin is commercial data: strip it unless the caller
+    // holds `partner:pricing`, exactly as the application views do.
+    const canSeeCommercials = staff.permissions.has(PERMISSIONS.PARTNER_PRICING);
+    const redact = (app: Doc<"applications">) => {
+      if (canSeeCommercials) return app;
+      const { partnerMargin: _omit, ...rest } = app;
+      void _omit;
+      return rest;
+    };
+    const partnerLinks = await partnerLinksForUser(
+      ctx,
+      user._id,
+      staff.permissions.has(PERMISSIONS.PARTNER_VIEW),
+    );
+
     return {
       user: await decorate(ctx, user),
+      partnerLinks,
+      bookings: applications.slice(0, 50).map(redact),
+      documentCount: documents.length,
       counts: {
         applications: user.applicationCount,
         drafts: applications.filter((a) => a.isDraft).length,
@@ -305,7 +366,7 @@ export const customerProfile = query({
         net: totalPaid - totalRefunded,
       },
       statusCounts,
-      recentApplications: applications.slice(0, 10),
+      recentApplications: applications.slice(0, 10).map(redact),
       recentPayments: payments.slice(0, 10),
       recentConversations: conversations.slice(0, 10),
     };

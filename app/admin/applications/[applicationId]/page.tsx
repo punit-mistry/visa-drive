@@ -28,6 +28,8 @@ import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DocumentViewer } from "@/components/admin/document-viewer";
+import { AppointmentPanel } from "@/components/admin/appointment-panel";
+import { CredentialsPanel } from "@/components/admin/credentials-panel";
 import { EditCustomerDialog } from "@/components/admin/edit-customer-dialog";
 import { EditTripDialog } from "@/components/admin/edit-trip-dialog";
 import { EditTravellerDialog } from "@/components/admin/edit-traveller-dialog";
@@ -78,9 +80,10 @@ export default function AdminApplicationDetailPage() {
   const updateStatus = useMutation(api.applications.updateStatus);
   const assignAgent = useMutation(api.applications.assignAgent);
   const convex = useConvex();
-  const { can, isLoading: userLoading } = useCurrentUser();
+  const { can, user: currentUser, isLoading: userLoading } = useCurrentUser();
 
   const canUpdateStatus = can(PERMISSIONS.APPLICATION_UPDATE_STATUS);
+  const canWriteCredentials = can(PERMISSIONS.CREDENTIAL_REVEAL);
   const canAssign = can(PERMISSIONS.APPLICATION_ASSIGN);
   const canViewStaff = can(PERMISSIONS.STAFF_VIEW);
   const canEditCustomer = can(PERMISSIONS.CUSTOMER_EDIT);
@@ -113,6 +116,13 @@ export default function AdminApplicationDetailPage() {
 
   const { application } = detail;
   const currentStatus = application.status as ApplicationStatus;
+  // The server refuses credential reads to anyone else, and a refused query
+  // throws during render, so the panel is only mounted for people it will admit.
+  const canViewCredentials =
+    canWriteCredentials ||
+    (canUpdateStatus &&
+      !!currentUser &&
+      application.assignedAgentId === currentUser._id);
   const transitions = force
     ? APPLICATION_STATUSES.filter((value) => value !== currentStatus)
     : (detail.allowedTransitions as ApplicationStatus[]);
@@ -316,6 +326,8 @@ export default function AdminApplicationDetailPage() {
               />
             </CardContent>
           </Card>
+
+          {!application.isDraft && <AppointmentPanel application={application} />}
 
           <Card>
             <CardHeader className="flex flex-row items-center justify-between">
@@ -631,6 +643,14 @@ export default function AdminApplicationDetailPage() {
                 <span className="text-muted-foreground">Mode</span>
                 <span className="capitalize">{application.paymentMode.replace(/_/g, " ")}</span>
               </div>
+              {application.appointment &&
+                application.appointment.status !== "confirmed" &&
+                (application.paymentStatus === "unpaid" ||
+                  application.paymentStatus === "pending") && (
+                  <p className="rounded-lg border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                    Payment opens after appointment confirmation.
+                  </p>
+                )}
               <Separator />
               <Row
                 label="Government fee"
@@ -688,6 +708,13 @@ export default function AdminApplicationDetailPage() {
               )}
             </CardContent>
           </Card>
+
+          {!application.isDraft && canViewCredentials && (
+            <CredentialsPanel
+              applicationId={applicationId}
+              canWrite={canWriteCredentials}
+            />
+          )}
 
           {detail.partner && (
             <Card>

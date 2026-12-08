@@ -145,9 +145,20 @@ export const PERMISSIONS = {
   PARTNER_PRICING: "partner:pricing",
   PARTNER_EXPORT: "partner:export",
 
+  // Confirm / reschedule / cancel a visa appointment, and request payment for it
+  APPOINTMENT_MANAGE: "appointment:manage",
+
+  // External appointment-portal logins (decrypts the vault)
+  CREDENTIAL_REVEAL: "credential:reveal",
+
   // WhatsApp bot inbox + settings
   WHATSAPP_VIEW: "whatsapp:view",
   WHATSAPP_MANAGE: "whatsapp:manage",
+
+  // Support tickets (WhatsApp bot, phone, portal)
+  TICKET_VIEW: "ticket:view",
+  TICKET_MANAGE: "ticket:manage", // reply, change status/priority, internal notes
+  TICKET_ASSIGN: "ticket:assign",
 
   // Staff & settings
   STAFF_VIEW: "staff:view",
@@ -181,12 +192,16 @@ const SUPPORT_AGENT_PERMISSIONS: Permission[] = [
   P.PARTNER_VIEW,
   // Read the WhatsApp inbox. Replying uses conversation:reply.
   P.WHATSAPP_VIEW,
+  // Work the support-ticket queue. Assigning tickets is a manager action.
+  P.TICKET_VIEW,
+  P.TICKET_MANAGE,
 ];
 
 const VISA_AGENT_PERMISSIONS: Permission[] = [
   ...SUPPORT_AGENT_PERMISSIONS,
   P.APPLICATION_VIEW_ASSIGNED,
   P.APPLICATION_UPDATE_STATUS,
+  P.APPOINTMENT_MANAGE,
   P.APPLICATION_UPLOAD_FINAL,
   P.DOCUMENT_REVIEW,
   P.DOCUMENT_REQUEST,
@@ -207,10 +222,13 @@ const MANAGER_PERMISSIONS: Permission[] = [
   P.CATALOGUE_EDIT,
   P.CATALOGUE_PUBLISH,
   P.CONVERSATION_ASSIGN,
+  P.TICKET_ASSIGN,
   P.PAYMENT_RECORD,
   P.PAYMENT_EXPORT,
   P.PARTNER_MANAGE,
   P.PARTNER_EXPORT,
+  // Read and update a customer's appointment-portal login. Every reveal is audited.
+  P.CREDENTIAL_REVEAL,
   // Bot kill switch, demo reset.
   P.WHATSAPP_MANAGE,
   P.STAFF_VIEW,

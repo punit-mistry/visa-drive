@@ -4,12 +4,16 @@ import Link from "next/link";
 import { useQuery } from "convex/react";
 import {
   ArrowRight,
+  CalendarCheck,
+  CalendarClock,
   CheckCircle2,
   Clock,
+  CreditCard,
   FileEdit,
   Handshake,
   PlusCircle,
   TrendingUp,
+  Users,
   Wallet,
 } from "lucide-react";
 
@@ -53,6 +57,12 @@ export default function PartnerDashboardPage() {
         <>
           <StatGrid columns={4}>
             <StatCard
+              label="Total customers"
+              value={summary.kpis.totalCustomers}
+              icon={Users}
+              href="/partner/customers"
+            />
+            <StatCard
               label="Total bookings"
               value={summary.kpis.totalBookings}
               icon={Handshake}
@@ -60,14 +70,36 @@ export default function PartnerDashboardPage() {
               hint={`${summary.kpis.bookingsInRange} in the last ${summary.rangeDays} days`}
             />
             <StatCard
-              label="In progress"
+              label="Pending bookings"
               value={summary.kpis.pendingApplications}
               icon={Clock}
               href="/partner/bookings"
               hint="Being processed by VisaDrive"
             />
             <StatCard
-              label="Completed"
+              label="Awaiting appointment"
+              value={summary.kpis.appointmentsAwaiting}
+              icon={CalendarClock}
+              href="/partner/bookings"
+              hint="Dates waiting for confirmation"
+            />
+          </StatGrid>
+          <StatGrid columns={4}>
+            <StatCard
+              label="Confirmed appointments"
+              value={summary.kpis.appointmentsConfirmed}
+              icon={CalendarCheck}
+              href="/partner/bookings"
+            />
+            <StatCard
+              label="Payments pending"
+              value={summary.kpis.paymentsPending}
+              icon={CreditCard}
+              href="/partner/bookings"
+              hint="Open for payment"
+            />
+            <StatCard
+              label="Completed bookings"
               value={summary.kpis.completedApplications}
               icon={CheckCircle2}
               href="/partner/bookings"
@@ -87,6 +119,101 @@ export default function PartnerDashboardPage() {
               )} earned margin`}
             />
           </StatGrid>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <section>
+              <SectionHeader
+                title="Action needed"
+                description="Bookings waiting on you."
+              />
+              <Card>
+                <CardContent className={summary.actionNeeded.length ? "p-0" : undefined}>
+                  {summary.actionNeeded.length === 0 ? (
+                    <EmptyState
+                      compact
+                      icon={CheckCircle2}
+                      title="Nothing needs you right now"
+                      description="Missing documents and open payments show up here."
+                    />
+                  ) : (
+                    <ul className="divide-y divide-border">
+                      {summary.actionNeeded.map((item) => (
+                        <li
+                          key={item._id}
+                          className="flex flex-wrap items-center gap-3 px-4 py-3"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-medium">
+                              {item.customerName}
+                            </p>
+                            <p className="truncate text-xs text-muted-foreground">
+                              <span className="font-mono">{item.referenceId}</span>{" "}
+                              ·{" "}
+                              {item.kind === "documents"
+                                ? "Awaiting your documents"
+                                : `Payment pending · ${formatMoney(item.total, item.currency)}`}
+                            </p>
+                          </div>
+                          <Button asChild size="sm" variant="outline">
+                            <Link href={`/partner/bookings/${item._id}`}>Open</Link>
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </CardContent>
+              </Card>
+            </section>
+
+            <section>
+              <SectionHeader
+                title="Recent customers"
+                description="Who you added or booked for lately."
+                actions={
+                  <Button asChild variant="ghost" size="sm">
+                    <Link href="/partner/customers">
+                      View all
+                      <ArrowRight className="size-3.5" aria-hidden />
+                    </Link>
+                  </Button>
+                }
+              />
+              <Card>
+                <CardContent className={summary.recentCustomers.length ? "p-0" : undefined}>
+                  {summary.recentCustomers.length === 0 ? (
+                    <EmptyState
+                      compact
+                      icon={Users}
+                      title="No customers yet"
+                      description="Add a customer, or they are created with their first booking."
+                    />
+                  ) : (
+                    <ul className="divide-y divide-border">
+                      {summary.recentCustomers.map((customer) => (
+                        <li
+                          key={customer._id}
+                          className="flex flex-wrap items-center gap-3 px-4 py-3"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-medium">
+                              {customer.fullName}
+                            </p>
+                            <p className="truncate text-xs text-muted-foreground">
+                              {customer.email} · {customer.bookingCount} booking
+                              {customer.bookingCount === 1 ? "" : "s"}
+                            </p>
+                          </div>
+                          <Button asChild size="sm" variant="ghost">
+                            <Link href={`/partner/customers/${customer._id}`}>Open</Link>
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </CardContent>
+              </Card>
+            </section>
+          </div>
 
           <div className="grid gap-6 lg:grid-cols-3">
             <Card className="lg:col-span-2">

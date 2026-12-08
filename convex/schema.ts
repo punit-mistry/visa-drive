@@ -132,6 +132,8 @@ export const entityType = v.union(
   v.literal("setting"),
   v.literal("staff"),
   v.literal("partner"),
+  v.literal("credential"),
+  v.literal("ticket"),
 );
 
 /* ------------------------------ B2B partners ------------------------------ */
@@ -480,6 +482,33 @@ export default defineSchema({
     documentsRequiredCount: v.number(),
     documentsApprovedCount: v.number(),
 
+    /**
+     * Appointment-first booking. Dates are IST-midnight epoch ms. `version`
+     * increments on every confirm / reschedule / cancel so a stale screen can
+     * be told apart from the current state.
+     */
+    appointment: v.optional(
+      v.object({
+        preferredDates: v.array(v.number()),
+        unavailableDates: v.array(v.number()),
+        status: v.union(
+          v.literal("awaiting_confirmation"),
+          v.literal("confirmed"),
+          v.literal("cancelled"),
+        ),
+        confirmedDate: v.optional(v.number()),
+        confirmedAt: v.optional(v.number()),
+        confirmedBy: v.optional(v.id("users")),
+        version: v.number(),
+        cancelledReason: v.optional(v.string()),
+        /** Internal: never shown to the customer. */
+        staffNote: v.optional(v.string()),
+        updatedAt: v.number(),
+      }),
+    ),
+    /** The `appointmentCredentials` record used for this booking. */
+    portalCredentialId: v.optional(v.id("appointmentCredentials")),
+
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -556,12 +585,23 @@ export default defineSchema({
     passportIssueDate: v.optional(v.number()),
     passportExpiryDate: v.optional(v.number()),
     passportIssuingCountry: v.optional(v.string()),
+    passportIssuingAuthority: v.optional(v.string()),
+    maritalStatus: v.optional(v.string()),
+    occupation: v.optional(v.string()),
     isSelf: v.boolean(),
+    /**
+     * Set only on profiles a B2B partner saved for one of their customers.
+     * `userId` is then the customer's user row, but these rows are never part
+     * of that user's own book: `travelers.listMine` skips them.
+     */
+    partnerId: v.optional(v.id("partners")),
+    partnerCustomerId: v.optional(v.id("partnerCustomers")),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_userId", ["userId"])
-    .index("by_user_isSelf", ["userId", "isSelf"]),
+    .index("by_user_isSelf", ["userId", "isSelf"])
+    .index("by_partnerCustomer", ["partnerCustomerId"]),
 
   /* ------------------------------------------------------------ documents */
   documents: defineTable({
@@ -995,6 +1035,14 @@ export default defineSchema({
       travellers: v.optional(v.number()),
       fullName: v.optional(v.string()),
       email: v.optional(v.string()),
+      // In-progress support ticket (see lib/whatsapp/engine.ts).
+      ticketCustomerType: v.optional(v.union(v.literal("b2c"), v.literal("b2b"))),
+      /** True when the sub-menu already told us the type (the question is skipped). */
+      ticketTypePreset: v.optional(v.boolean()),
+      /** "" means the customer chose to skip the booking reference. */
+      ticketBookingReference: v.optional(v.string()),
+      ticketCategory: v.optional(v.string()), // stable id from lib/constants/tickets.ts
+      ticketDescription: v.optional(v.string()),
     }),
     stateHistory: v.array(v.string()), // step ids, for "back"
     humanHandoff: v.boolean(),
@@ -1171,6 +1219,100 @@ export default defineSchema({
     .index("by_entity", ["entityType", "entityId"])
     .index("by_action", ["action"])
     .index("by_createdAt", ["createdAt"]),
+
+  /* ------------------------------------------ appointmentCredentials */
+  /**
+   * Login for the *external* visa-appointment portal (not a VisaDrive login).
+   * Every secret is AES-256-GCM ciphertext (`v1:<iv>:<data>`), written only by
+   * an action. A B2C record is keyed by `userId`; a partner's is keyed by
+   * `partnerCustomerId`, so neither side can ever reach the other's.
+   */
+  appointmentCredentials: defineTable({
+    scope: v.union(v.literal("user"), v.literal("partnerCustomer")),
+    userId: v.optional(v.id("users")),
+    partnerId: v.optional(v.id("partners")),
+    partnerCustomerId: v.optional(v.id("partnerCustomers")),
+
+    loginIdCipher: v.string(),
+    passwordCipher: v.string(),
+    /** Exactly three, enforced in code. The question text is not secret. */
+    securityQuestions: v.array(
+      v.object({ question: v.string(), answerCipher: v.string() }),
+    ),
+    /** Masked, e.g. "ab•••@x.com". Safe to show. */
+    loginIdHint: v.string(),
+    keyVersion: v.number(),
+
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    updatedByUserId: v.id("users"),
+  })
+    .index("by_user", ["userId"])
+    .index("by_partnerCustomer", ["partnerCustomerId"]),
+
+  /* ------------------------------------------------------ supportTickets */
+  supportTickets: defineTable({
+    referenceId: v.string(), // "TKT-2026-00001"
+    customerType: v.union(v.literal("b2c"), v.literal("b2b")),
+    status: v.union(
+      v.literal("open"),
+      v.literal("in_progress"),
+      v.literal("waiting_for_customer"),
+      v.literal("resolved"),
+      v.literal("closed"),
+    ),
+    priority: v.union(
+      v.literal("low"),
+      v.literal("medium"),
+      v.literal("high"),
+      v.literal("urgent"),
+    ),
+    category: v.string(),
+    subject: v.string(),
+    description: v.string(),
+    bookingReference: v.optional(v.string()),
+    applicationId: v.optional(v.id("applications")),
+    userId: v.optional(v.id("users")),
+    partnerId: v.optional(v.id("partners")),
+    whatsappContactId: v.optional(v.id("whatsappContacts")),
+    conversationId: v.optional(v.id("conversations")),
+    identityVerified: v.boolean(),
+    assignedTo: v.optional(v.id("users")),
+    source: v.union(
+      v.literal("whatsapp"),
+      v.literal("admin"),
+      v.literal("portal"),
+    ),
+    isDemo: v.optional(v.boolean()),
+    /** Lower-cased "reference booking-reference subject", for `search_tickets`. */
+    searchText: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    resolvedAt: v.optional(v.number()),
+    closedAt: v.optional(v.number()),
+    lastActivityAt: v.number(),
+  })
+    .index("by_status_lastActivity", ["status", "lastActivityAt"])
+    .index("by_customerType_lastActivity", ["customerType", "lastActivityAt"])
+    .index("by_assignedTo", ["assignedTo"])
+    .index("by_assignedTo_lastActivity", ["assignedTo", "lastActivityAt"])
+    .searchIndex("search_tickets", {
+      searchField: "searchText",
+      filterFields: ["status", "customerType", "priority", "assignedTo"],
+    })
+    .index("by_whatsappContactId", ["whatsappContactId"])
+    .index("by_referenceId", ["referenceId"])
+    .index("by_applicationId", ["applicationId"])
+    .index("by_lastActivity", ["lastActivityAt"]),
+
+  supportTicketEvents: defineTable({
+    ticketId: v.id("supportTickets"),
+    kind: v.string(),
+    actorUserId: v.optional(v.id("users")),
+    actorName: v.string(),
+    summary: v.string(),
+    createdAt: v.number(),
+  }).index("by_ticket", ["ticketId"]),
 
   /* ------------------------------------------------- counters (internal) */
   /** Monotonic counters backing human-readable reference numbers.

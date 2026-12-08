@@ -50,13 +50,13 @@ const HOW_IT_WORKS = [
   },
   {
     icon: FileText,
-    title: "Add details and documents",
-    body: "Fill in traveller details and upload what the checklist asks for. Saved as you go.",
+    title: "Add your dates and details",
+    body: "Share your appointment portal login, preferred dates, traveller details and documents. Saved as you go.",
   },
   {
     icon: CheckCircle2,
-    title: "We take it from here",
-    body: "Our specialists review, submit and keep you updated at every status change.",
+    title: "We confirm your date",
+    body: "Our specialists confirm an appointment date and notify you. You pay once it is confirmed.",
   },
 ];
 
@@ -210,7 +210,7 @@ function ApplyCatalogue() {
       router.push(`/apply/${result.applicationId}`);
     } catch (error) {
       toast.error(
-        friendlyError(error, "Could not start this application."),
+        friendlyError(error, "Could not start this booking."),
       );
     } finally {
       setStartingId(null);
@@ -229,11 +229,11 @@ function ApplyCatalogue() {
   return (
     <div className="space-y-8">
       <PageHeader
-        title="Start a visa application"
+        title="Book your visa appointment date"
         description="Choose the service you need. Your progress is saved automatically, so you can finish whenever suits you."
         breadcrumbs={[
           { label: "Dashboard", href: "/dashboard" },
-          { label: "New application" },
+          { label: "New booking" },
         ]}
       />
 
@@ -374,7 +374,7 @@ function ApplyCatalogue() {
   );
 }
 
-/** The hand-off between "Start your application" and the wizard. */
+/** The hand-off between "Start your booking" and the wizard. */
 function StartingApplication({ name }: { name?: string }) {
   return (
     <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4 text-center">
@@ -383,7 +383,7 @@ function StartingApplication({ name }: { name?: string }) {
       </span>
       <div className="space-y-1.5">
         <p className="text-base font-semibold tracking-tight" role="status">
-          Starting your application
+          Starting your booking
         </p>
         <p className="text-sm text-muted-foreground">
           {name ? `Preparing ${name}.` : "Preparing your draft."} This only takes a
@@ -505,7 +505,7 @@ function VisaOptionCard({
               </>
             ) : (
               <>
-                Start application
+                Start booking
                 <ArrowRight
                   className="size-4 transition-transform group-hover:translate-x-0.5"
                   aria-hidden

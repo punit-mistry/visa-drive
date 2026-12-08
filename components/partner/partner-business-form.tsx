@@ -30,9 +30,6 @@ import {
 export interface PartnerBusinessValue {
   agencyName: string;
   businessType: PartnerBusinessType;
-  gstNumber: string;
-  panNumber: string;
-  website: string;
   addressLine1: string;
   addressLine2: string;
   city: string;
@@ -48,9 +45,6 @@ export interface PartnerBusinessValue {
 export const EMPTY_PARTNER_BUSINESS: PartnerBusinessValue = {
   agencyName: "",
   businessType: "travel_agency",
-  gstNumber: "",
-  panNumber: "",
-  website: "",
   addressLine1: "",
   addressLine2: "",
   city: "",
@@ -62,8 +56,6 @@ export const EMPTY_PARTNER_BUSINESS: PartnerBusinessValue = {
   contactPhone: "",
   alternatePhone: "",
 };
-
-const GSTIN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 
 export type PartnerBusinessErrors = Partial<
   Record<keyof PartnerBusinessValue, string>
@@ -92,13 +84,6 @@ export function validatePartnerBusiness(
   if (value.contactPhone.replace(/\D/g, "").length < 8) {
     errors.contactPhone = "Enter a mobile number we can reach you on.";
   }
-  if (value.gstNumber.trim() && !GSTIN.test(value.gstNumber.trim().toUpperCase())) {
-    errors.gstNumber =
-      "That does not look like a GSTIN. Leave it blank if you are not registered.";
-  }
-  if (value.website.trim() && !/^https?:\/\//i.test(value.website.trim())) {
-    errors.website = "Start the address with http:// or https://";
-  }
 
   return errors;
 }
@@ -106,8 +91,6 @@ export function validatePartnerBusiness(
 /** Control-id suffix per validated field, in the order they appear on screen. */
 const VALIDATED_FIELDS: [keyof PartnerBusinessValue, string][] = [
   ["agencyName", "agency"],
-  ["gstNumber", "gst"],
-  ["website", "website"],
   ["addressLine1", "line1"],
   ["city", "city"],
   ["country", "country"],
@@ -156,9 +139,6 @@ export function toPartnerBusinessArgs(value: PartnerBusinessValue) {
   return {
     agencyName: value.agencyName.trim(),
     businessType: value.businessType,
-    gstNumber: optional(value.gstNumber)?.toUpperCase(),
-    panNumber: optional(value.panNumber)?.toUpperCase(),
-    website: optional(value.website),
     addressLine1: value.addressLine1.trim(),
     addressLine2: optional(value.addressLine2),
     city: value.city.trim(),
@@ -197,7 +177,7 @@ export function PartnerBusinessForm({
     <div className="space-y-8">
       <FormSection
         title="Business information"
-        description="As it appears on your registration documents."
+        description="Your agency name and the type of business."
         icon={Building2}
       >
         <FieldGrid>
@@ -239,53 +219,6 @@ export function PartnerBusinessForm({
                 </option>
               ))}
             </select>
-          </Field>
-
-          <Field
-            label="GST number"
-            htmlFor={`${idPrefix}-gst`}
-            error={errors.gstNumber}
-            hint="Optional. Leave blank if you are not GST registered."
-          >
-            <Input
-              id={`${idPrefix}-gst`}
-              value={value.gstNumber}
-              onChange={(e) => set("gstNumber", e.target.value.toUpperCase())}
-              placeholder="27AAAAA0000A1Z5"
-              className="font-mono"
-              maxLength={15}
-              disabled={disabled}
-              aria-invalid={!!errors.gstNumber}
-            />
-          </Field>
-
-          <Field label="PAN" htmlFor={`${idPrefix}-pan`} hint="Optional.">
-            <Input
-              id={`${idPrefix}-pan`}
-              value={value.panNumber}
-              onChange={(e) => set("panNumber", e.target.value.toUpperCase())}
-              placeholder="AAAAA0000A"
-              className="font-mono"
-              maxLength={10}
-              disabled={disabled}
-            />
-          </Field>
-
-          <Field
-            label="Website"
-            htmlFor={`${idPrefix}-website`}
-            error={errors.website}
-            hint="Optional."
-          >
-            <Input
-              id={`${idPrefix}-website`}
-              type="url"
-              value={value.website}
-              onChange={(e) => set("website", e.target.value)}
-              placeholder="https://horizontravels.in"
-              disabled={disabled}
-              aria-invalid={!!errors.website}
-            />
           </Field>
         </FieldGrid>
       </FormSection>

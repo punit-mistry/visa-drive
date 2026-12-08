@@ -582,3 +582,185 @@ export async function requireConversationAccess(
 
   return { user, conversation, viaStaff: true };
 }
+
+/* ---------------------- appointment-portal credentials --------------------- */
+
+export type CredentialTarget =
+  | { kind: "self" }
+  | { kind: "partnerCustomer"; partnerCustomerId: Id<"partnerCustomers"> }
+  | { kind: "application"; applicationId: Id<"applications"> };
+
+export type CredentialMode = "read" | "write" | "reveal";
+
+export interface CredentialAccess {
+  user: Doc<"users">;
+  scope: "user" | "partnerCustomer";
+  /** Set when `scope` is "user": the B2C customer who owns the record. */
+  userId?: Id<"users">;
+  /** Set when `scope` is "partnerCustomer". */
+  partnerId?: Id<"partners">;
+  partnerCustomerId?: Id<"partnerCustomers">;
+  /** The application the target named, if any. */
+  application: Doc<"applications"> | null;
+  /** The stored record for this owner slot, or null when none exists yet. */
+  record: Doc<"appointmentCredentials"> | null;
+  viaStaff: boolean;
+}
+
+type CredentialSlot =
+  | { scope: "user"; userId: Id<"users"> }
+  | {
+      scope: "partnerCustomer";
+      partnerId: Id<"partners">;
+      partnerCustomerId: Id<"partnerCustomers">;
+    };
+
+async function partnerCustomerSlot(
+  ctx: AnyCtx,
+  partnerId: Id<"partners">,
+  travellerUserId: Id<"users">,
+): Promise<CredentialSlot> {
+  const customer = await ctx.db
+    .query("partnerCustomers")
+    .withIndex("by_partner_user", (q) =>
+      q.eq("partnerId", partnerId).eq("userId", travellerUserId),
+    )
+    .first();
+  if (!customer) authError("NOT_FOUND", "Customer not found.");
+  return { scope: "partnerCustomer", partnerId, partnerCustomerId: customer._id };
+}
+
+async function loadCredentialRecord(
+  ctx: AnyCtx,
+  slot: CredentialSlot,
+): Promise<Doc<"appointmentCredentials"> | null> {
+  if (slot.scope === "user") {
+    return await ctx.db
+      .query("appointmentCredentials")
+      .withIndex("by_user", (q) => q.eq("userId", slot.userId))
+      .first();
+  }
+  return await ctx.db
+    .query("appointmentCredentials")
+    .withIndex("by_partnerCustomer", (q) =>
+      q.eq("partnerCustomerId", slot.partnerCustomerId),
+    )
+    .first();
+}
+
+/**
+ * Resolve who owns the credential record a caller is asking about, and whether
+ * this caller may touch it.
+ *
+ * The boundary that matters: a B2C customer's record is keyed by their own
+ * `userId`, a partner's by `partnerCustomerId`. A partner login never resolves
+ * to a user-scoped record and a customer never resolves to a partner-scoped
+ * one, whichever target they name. Staff reach either through an application:
+ * with `credential:reveal`, or — read/reveal only — as the assigned agent
+ * holding `application:update_status`.
+ */
+export async function requireCredentialAccess(
+  ctx: AnyCtx,
+  target: CredentialTarget,
+  mode: CredentialMode,
+): Promise<CredentialAccess> {
+  const user = await requireUser(ctx);
+
+  const finish = async (
+    slot: CredentialSlot,
+    application: Doc<"applications"> | null,
+    viaStaff: boolean,
+  ): Promise<CredentialAccess> => ({
+    user,
+    scope: slot.scope,
+    userId: slot.scope === "user" ? slot.userId : undefined,
+    partnerId: slot.scope === "partnerCustomer" ? slot.partnerId : undefined,
+    partnerCustomerId:
+      slot.scope === "partnerCustomer" ? slot.partnerCustomerId : undefined,
+    application,
+    record: await loadCredentialRecord(ctx, slot),
+    viaStaff,
+  });
+
+  function denied(): never {
+    return authError("FORBIDDEN", "You do not have access to these credentials.");
+  }
+
+  /* ---------------------------------- self --------------------------------- */
+  if (target.kind === "self") {
+    // A partner login has no credentials of its own: theirs belong to their
+    // customers, and are reached through `partnerCustomer`.
+    if (isPartnerRole(user.role)) denied();
+    return await finish({ scope: "user", userId: user._id }, null, false);
+  }
+
+  /* ----------------------------- partnerCustomer --------------------------- */
+  if (target.kind === "partnerCustomer") {
+    const { partner } = await requirePartner(ctx);
+    const customer = await ctx.db.get(target.partnerCustomerId);
+    // Same answer for "not yours" and "does not exist": no probing other
+    // agencies' customer ids.
+    if (!customer || customer.partnerId !== partner._id) {
+      authError("NOT_FOUND", "Customer not found.");
+    }
+    return await finish(
+      {
+        scope: "partnerCustomer",
+        partnerId: partner._id,
+        partnerCustomerId: customer._id,
+      },
+      null,
+      false,
+    );
+  }
+
+  /* ------------------------------- application ----------------------------- */
+  const application = await ctx.db.get(target.applicationId);
+  if (!application) authError("NOT_FOUND", "Application not found.");
+
+  if (isPartnerRole(user.role)) {
+    const partner = await getPartnerForUser(ctx, user._id);
+    if (
+      !partner ||
+      !partnerCanTrade(partner.status) ||
+      !application.partnerId ||
+      application.partnerId !== partner._id
+    ) {
+      denied();
+    }
+    return await finish(
+      await partnerCustomerSlot(ctx, partner._id, application.userId),
+      application,
+      false,
+    );
+  }
+
+  // The traveller on a partner-placed booking is not the owner of the
+  // credentials: the agency is.
+  if (!application.partnerId && application.userId === user._id) {
+    return await finish(
+      { scope: "user", userId: application.userId },
+      application,
+      false,
+    );
+  }
+
+  if (!isStaffRole(user.role)) denied();
+
+  const staff = await getStaffContext(ctx, user);
+  if (staff.profile && !staff.profile.isActive) {
+    authError("FORBIDDEN", "Your staff account has been deactivated.");
+  }
+
+  const holdsReveal = staff.permissions.has("credential:reveal");
+  const isAssignedAgent =
+    staff.permissions.has("application:update_status") &&
+    application.assignedAgentId === user._id;
+  if (!holdsReveal && !(mode !== "write" && isAssignedAgent)) denied();
+
+  const slot: CredentialSlot = application.partnerId
+    ? await partnerCustomerSlot(ctx, application.partnerId, application.userId)
+    : { scope: "user", userId: application.userId };
+
+  return await finish(slot, application, true);
+}

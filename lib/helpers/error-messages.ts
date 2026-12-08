@@ -116,6 +116,16 @@ export type IncompleteApplication = {
   }[];
 };
 
+/** The submit problem raised when no preferred appointment date is chosen. */
+export function isPreferredDateProblem(problem: string): boolean {
+  return /appointment date/i.test(problem);
+}
+
+/** The submit problem raised when a partner booking has no portal login saved. */
+export function isCredentialProblem(problem: string): boolean {
+  return /appointment portal login/i.test(problem);
+}
+
 /** Parse an INCOMPLETE_APPLICATION error, or null when it is something else. */
 export function parseIncompleteApplication(
   error: unknown,
@@ -180,6 +190,10 @@ export function pruneIncomplete(
     uploaded: { documentKey: string; applicantId?: string }[];
     termsAccepted: boolean;
     travellerCount: number;
+    /** When true, the "preferred appointment date" problem is dropped. */
+    hasPreferredDates?: boolean;
+    /** When true, the "appointment portal login" problem is dropped. */
+    hasCredentials?: boolean;
   },
 ): IncompleteApplication | null {
   const travellers = info.travellers
@@ -205,6 +219,8 @@ export function pruneIncomplete(
     live.travellers.length > 0 && live.travellers.length === live.travellerCount;
   const problems = info.problems.filter((p) => {
     if (live.termsAccepted && /terms/i.test(p)) return false;
+    if (live.hasPreferredDates && isPreferredDateProblem(p)) return false;
+    if (live.hasCredentials && isCredentialProblem(p)) return false;
     if (countOk && /traveller/i.test(p) && !/primary/i.test(p)) return false;
     return true;
   });

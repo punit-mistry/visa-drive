@@ -429,7 +429,7 @@ export function VisaProductDetail({
                     className="h-12 w-full text-[15px] font-semibold"
                   >
                     <Link href={`/apply?product=${product._id}`}>
-                      Start your application
+                      Start your booking
                       <ArrowRight className="size-4" aria-hidden />
                     </Link>
                   </Button>
@@ -471,7 +471,7 @@ export function VisaProductDetail({
               <ul className="mt-6 space-y-3 px-1 text-sm text-muted-foreground">
                 {[
                   "Documents checked before submission",
-                  "One team on your application, start to finish",
+                  "One team on your booking, start to finish",
                   "Updates recorded in your dashboard",
                 ].map((item) => (
                   <li key={item} className="flex items-start gap-2.5">

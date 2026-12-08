@@ -12,6 +12,7 @@
 import { describe, expect, test } from "vitest";
 import { api } from "../convex/_generated/api";
 import {
+  addPreferredDate,
   as,
   codeOf,
   makeApplication,
@@ -458,6 +459,7 @@ describe("submitting", () => {
       applicationId,
       data: { firstName: "Asha", lastName: "Mehta", isPrimary: true },
     });
+    await addPreferredDate(signedIn, applicationId);
 
     const result = await signedIn.mutation(api.applications.submit, {
       applicationId,
@@ -466,7 +468,9 @@ describe("submitting", () => {
 
     expect(result.status).toBe("submitted");
     expect(result.paymentStatus).toBe("unpaid");
-    expect(result.requiresPayment).toBe(true);
+    // Payment is requested after staff confirm the appointment, not at submit.
+    expect(result.requiresPayment).toBe(false);
+    expect(result.awaitingAppointment).toBe(true);
     expect(result.total).toBe(885_000);
 
     const row = await t.run((ctx) => ctx.db.get(applicationId));
@@ -488,6 +492,7 @@ describe("submitting", () => {
       applicationId,
       data: { firstName: "Asha", lastName: "Mehta", isPrimary: true },
     });
+    await addPreferredDate(signedIn, applicationId);
 
     await signedIn.mutation(api.applications.submit, { applicationId, acceptTerms: true });
     await signedIn.mutation(api.applications.submit, { applicationId, acceptTerms: true });
@@ -515,6 +520,7 @@ describe("submitting", () => {
       applicationId,
       data: { firstName: "Asha", lastName: "Mehta", isPrimary: true },
     });
+    await addPreferredDate(signedIn, applicationId);
 
     const result = await signedIn.mutation(api.applications.submit, {
       applicationId,
@@ -556,6 +562,7 @@ describe("submitting", () => {
       applicationId,
       data: { firstName: "Asha", lastName: "Mehta", isPrimary: true },
     });
+    await addPreferredDate(signedIn, applicationId);
 
     expect(
       await codeOf(() =>

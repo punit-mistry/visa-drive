@@ -12,6 +12,7 @@ import {
   CreditCard,
   FileText,
   LayoutDashboard,
+  LifeBuoy,
   Menu,
   MessageCircle,
   Settings,
@@ -51,6 +52,7 @@ const NAV_GROUPS = [
       { href: "/admin/applications", label: "Applications", icon: FileText, permission: PERMISSIONS.APPLICATION_VIEW_ALL },
       { href: "/admin/enquiries", label: "Enquiries", icon: ClipboardList, permission: PERMISSIONS.ENQUIRY_VIEW },
       { href: "/admin/whatsapp", label: "WhatsApp", icon: MessageCircle, permission: PERMISSIONS.WHATSAPP_VIEW },
+      { href: "/admin/tickets", label: "Tickets", icon: LifeBuoy, permission: PERMISSIONS.TICKET_VIEW },
       // Conversations is hidden from the menu for now, at the client's
       // request. Nothing else is switched off: the route, its permission
       // (CONVERSATION_VIEW_ALL) and the notification deep links into

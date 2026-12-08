@@ -9,6 +9,7 @@ import {
 } from "./lib/auth";
 import { PERMISSIONS } from "../lib/constants/roles";
 import { recountApplicationDocuments } from "./documents";
+import { isBookingLocked } from "./lib/appointments";
 import { APPLICATION_STATUS_CONFIG } from "../lib/constants/statuses";
 import type { ApplicationStatus } from "../lib/constants/statuses";
 
@@ -85,6 +86,17 @@ function assertEditable(
       "FORBIDDEN",
       "You do not have permission to edit the travellers on this application.",
     );
+  }
+
+  // Once the appointment date is fixed or money has moved, travellers and
+  // passport data are frozen for the applicant side; the office corrects them.
+  // (Document uploads are a separate path and stay open.)
+  if (isBookingLocked(application)) {
+    throw new ConvexError({
+      code: "BOOKING_LOCKED",
+      message:
+        "Your appointment is confirmed, so traveller details can no longer be changed here. Message the VisaDrive team if something is wrong.",
+    });
   }
 
   const config = APPLICATION_STATUS_CONFIG[application.status as ApplicationStatus];

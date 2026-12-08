@@ -10,12 +10,14 @@ import {
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
+  CalendarDays,
   CalendarRange,
   Check,
   CheckCircle2,
   CreditCard,
   FileText,
   History,
+  KeyRound,
   Loader2,
   Plane,
   Plus,
@@ -73,6 +75,7 @@ import { cn } from "@/lib/utils";
 import {
   fieldLabel,
   friendlyError,
+  isPreferredDateProblem,
   parseIncompleteApplication,
   pruneIncomplete,
   type IncompleteApplication,
@@ -86,15 +89,20 @@ import {
 } from "@/components/application/applicant-form";
 import { IncompleteChecklist } from "@/components/shared/incomplete-checklist";
 import { FieldError } from "@/components/shared/form-field";
+import { PortalCredentialsForm } from "@/components/booking/portal-credentials-form";
+import { AppointmentPreferencesForm } from "@/components/booking/appointment-preferences-form";
+import { ApplicationStatusBadge } from "@/components/shared/status-badge";
 
 /**
  * The booking wizard.
  *
- * Four steps, one decision each, with the price and the chosen service pinned
- * to the side of the page the whole way through. Everything the customer
- * types stays in local state until a step boundary, where one mutation writes
- * it — so a half-typed passport number never reaches the database, and a
- * refresh never silently drops a filled-in step.
+ * Six steps, one decision each, with the price and the chosen service pinned
+ * to the side of the page the whole way through. Appointment-portal login and
+ * preferred dates come first because they are what the booking is for.
+ * Everything the customer types on the trip step stays in local state until a
+ * step boundary, where one mutation writes it — so a half-typed passport
+ * number never reaches the database, and a refresh never silently drops a
+ * filled-in step.
  */
 
 /**
@@ -104,11 +112,39 @@ import { FieldError } from "@/components/shared/form-field";
  */
 const MAX_TRAVELLERS = 20;
 
+/** Named so a re-order cannot leave a stale numeric literal behind. */
+const STEP = {
+  CREDENTIALS: 1,
+  PREFERENCES: 2,
+  TRIP: 3,
+  TRAVELLERS: 4,
+  DOCUMENTS: 5,
+  REVIEW: 6,
+} as const;
+
 const STEPS = [
-  { id: 1, label: "Trip details", description: "Where and when you travel" },
-  { id: 2, label: "Travellers", description: "Passport and contact details" },
-  { id: 3, label: "Documents", description: "Uploads against the checklist" },
-  { id: 4, label: "Review & submit", description: "Confirm before sending" },
+  {
+    id: STEP.CREDENTIALS,
+    label: "Appointment portal",
+    description: "Your login for the appointment site",
+  },
+  {
+    id: STEP.PREFERENCES,
+    label: "Appointment dates",
+    description: "Preferred and unavailable days",
+  },
+  { id: STEP.TRIP, label: "Trip details", description: "Where and when you travel" },
+  {
+    id: STEP.TRAVELLERS,
+    label: "Travellers",
+    description: "Passport and contact details",
+  },
+  {
+    id: STEP.DOCUMENTS,
+    label: "Documents",
+    description: "Uploads against the checklist",
+  },
+  { id: STEP.REVIEW, label: "Review & submit", description: "Confirm before sending" },
 ];
 
 function param(value: string | string[] | undefined): string {
@@ -121,13 +157,34 @@ export default function DraftWizardPage() {
   const applicationId = param(useParams().applicationId) as Id<"applications">;
   const router = useRouter();
   const draft = useQuery(api.applications.getDraft, { applicationId });
+  // Held here, not in the wizard: once the submit lands the draft query flips
+  // to "not a draft" and the wizard unmounts, but the confirmation must stay.
+  const [submittedRef, setSubmittedRef] = useState<string | null>(null);
 
   if (draft === undefined) return <DetailSkeleton />;
   if (draft === null) {
     return (
       <ErrorState
         title="Draft not found"
-        description="This application does not exist or you do not have access to it."
+        description="This booking does not exist or you do not have access to it."
+      />
+    );
+  }
+
+  if (submittedRef) {
+    const a = draft.application;
+    return (
+      <SubmittedScreen
+        applicationId={applicationId}
+        referenceId={submittedRef}
+        status={a.status}
+        customerName={a.customerName}
+        customerEmail={a.customerEmail}
+        customerPhone={a.customerPhone}
+        visaProductName={a.visaProductName}
+        destinationName={a.destinationName}
+        travellerCount={a.travellerCount}
+        preferredDates={a.appointment?.preferredDates ?? []}
       />
     );
   }
@@ -142,11 +199,11 @@ export default function DraftWizardPage() {
           <BadgeCheck className="size-7" aria-hidden strokeWidth={2.2} />
         </span>
         <h1 className="mt-5 text-2xl font-semibold tracking-tight">
-          This application has already been submitted
+          This booking has already been submitted
         </h1>
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
           Nothing more to fill in. You can follow its status and manage its documents
-          from your applications page.
+          from your bookings page.
         </p>
         <p className="mt-4 font-mono text-sm font-semibold tracking-tight">
           {draft.application.referenceId}
@@ -157,11 +214,11 @@ export default function DraftWizardPage() {
             className="sm:flex-1"
             onClick={() => router.push(`/dashboard/applications/${applicationId}`)}
           >
-            View my application
+            View my booking
             <ArrowRight className="size-4" aria-hidden />
           </Button>
           <Button asChild variant="outline" size="lg" className="sm:flex-1">
-            <Link href="/dashboard/applications">All applications</Link>
+            <Link href="/dashboard/applications">All bookings</Link>
           </Button>
         </div>
       </div>
@@ -173,6 +230,7 @@ export default function DraftWizardPage() {
       key={draft.application._id}
       applicationId={applicationId}
       draft={draft}
+      onSubmitted={setSubmittedRef}
     />
   );
 }
@@ -180,28 +238,34 @@ export default function DraftWizardPage() {
 function DraftWizard({
   applicationId,
   draft,
+  onSubmitted,
 }: {
   applicationId: Id<"applications">;
   draft: DraftData;
+  onSubmitted: (referenceId: string) => void;
 }) {
   const router = useRouter();
   const checklist = useQuery(api.documents.listByApplication, { applicationId });
+  // B2C: the application target resolves to the customer's own saved record,
+  // so this also reflects credentials saved for an earlier booking.
+  const credentials = useQuery(api.appointmentCredentials.getSummary, {
+    target: { kind: "application", applicationId },
+  });
+  const prefsDirtyRef = React.useRef(false);
   const saveStep = useMutation(api.applications.saveDraftStep);
   const submit = useMutation(api.applications.submit);
   const app = draft.application;
   const product = draft.product;
 
-  const [step, setStep] = useState(() => Math.max(1, Math.min(app.currentStep ?? 1, 4)));
+  const [step, setStep] = useState(() =>
+    Math.max(STEP.CREDENTIALS, Math.min(app.currentStep ?? 1, STEP.REVIEW)),
+  );
   // Stepping back must not lock the way forward through steps already seen.
   const [maxReached, setMaxReached] = useState(step);
   const [saving, setSaving] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [incomplete, setIncomplete] = useState<IncompleteApplication | null>(null);
   const [termsTried, setTermsTried] = useState(false);
-  const [submitted, setSubmitted] = useState<{
-    referenceId: string;
-    requiresPayment: boolean;
-  } | null>(null);
 
   const initialTrip = useMemo(
     () => ({
@@ -211,8 +275,6 @@ function DraftWizard({
       intendedArrivalDate: toDateInput(app.intendedArrivalDate),
       intendedDepartureDate: toDateInput(app.intendedDepartureDate),
       previousTravelHistory: app.previousTravelHistory ?? "",
-      hasPreviousVisaRejection: app.hasPreviousVisaRejection ?? false,
-      previousVisaRejectionNote: app.previousVisaRejectionNote ?? "",
       customerPhone: app.customerPhone ?? "",
     }),
     [
@@ -222,8 +284,6 @@ function DraftWizard({
       app.intendedArrivalDate,
       app.intendedDepartureDate,
       app.previousTravelHistory,
-      app.hasPreviousVisaRejection,
-      app.previousVisaRejectionNote,
       app.customerPhone,
     ],
   );
@@ -246,17 +306,25 @@ function DraftWizard({
       })),
       termsAccepted,
       travellerCount: app.travellerCount,
+      hasPreferredDates: (app.appointment?.preferredDates.length ?? 0) > 0,
     });
-  }, [incomplete, draft, product, termsAccepted, app.travellerCount]);
+  }, [
+    incomplete,
+    draft,
+    product,
+    termsAccepted,
+    app.travellerCount,
+    app.appointment?.preferredDates.length,
+  ]);
   const [dateError, setDateError] = useState<string | null>(null);
 
-  // Step 1 is the only step that buffers edits locally, so it is the only one
-  // that can hold unsaved work when the tab closes.
+  // The trip step buffers edits locally, so it can hold unsaved work when the
+  // tab closes. (The dates form guards itself.)
   const tripDirty = useMemo(
     () => JSON.stringify(trip) !== JSON.stringify(initialTrip),
     [trip, initialTrip],
   );
-  useUnsavedChanges(tripDirty && !submitted);
+  useUnsavedChanges(tripDirty);
 
   const requiredFields = useMemo(
     () => new Set(product?.requiredApplicantFields ?? []),
@@ -287,8 +355,6 @@ function DraftWizard({
       intendedArrivalDate: fromDateInput(trip.intendedArrivalDate),
       intendedDepartureDate: fromDateInput(trip.intendedDepartureDate),
       previousTravelHistory: trip.previousTravelHistory.trim() || undefined,
-      hasPreviousVisaRejection: trip.hasPreviousVisaRejection,
-      previousVisaRejectionNote: trip.previousVisaRejectionNote.trim() || undefined,
       customerPhone: trip.customerPhone.trim() || undefined,
     };
   }
@@ -331,7 +397,7 @@ function DraftWizard({
     setSaving(true);
     try {
       await saveStep({ applicationId, step, patch: tripPatch() });
-      toast.success("Draft saved. Pick it up any time from your applications.");
+      toast.success("Draft saved. Pick it up any time from your bookings.");
       router.push("/dashboard/applications");
     } catch (error) {
       toast.error(
@@ -370,9 +436,19 @@ function DraftWizard({
     }
   }
 
-  async function goToStep(nextStep: number) {
-    // Moving away from step 1 must not lose what is in the buffer.
-    if (step === 1 && tripDirty) {
+  async function goToStep(nextStep: number, opts?: { discardDates?: boolean }) {
+    // Unsaved dates live in the dates form; leaving would drop them.
+    if (
+      step === STEP.PREFERENCES &&
+      nextStep !== step &&
+      prefsDirtyRef.current &&
+      !opts?.discardDates &&
+      !window.confirm("You have unsaved changes to your dates. Leave without saving?")
+    ) {
+      return;
+    }
+    // Moving away from the trip step must not lose what is in the buffer.
+    if (step === STEP.TRIP && tripDirty) {
       await saveTripDetails(nextStep);
       return;
     }
@@ -401,23 +477,28 @@ function DraftWizard({
     setIncomplete(null);
     try {
       const result = await submit({ applicationId, acceptTerms: true });
-      setSubmitted({
-        referenceId: result.referenceId,
-        requiresPayment: result.requiresPayment,
-      });
+      onSubmitted(result.referenceId);
       return;
     } catch (error) {
       const details = parseIncompleteApplication(error);
       if (details) {
         setIncomplete(details);
-        if (details.travellers.length > 0 || details.problems.length > 0) setStep(2);
-        else if (details.documents.length > 0) setStep(3);
-        else setStep(1);
+        const needsDates = details.problems.some(isPreferredDateProblem);
+        const otherProblems = details.problems.some((p) => !isPreferredDateProblem(p));
+        if (needsDates && details.travellers.length === 0 && !otherProblems) {
+          setStep(STEP.PREFERENCES);
+        } else if (details.travellers.length > 0 || otherProblems) {
+          setStep(STEP.TRAVELLERS);
+        } else if (details.documents.length > 0) {
+          setStep(STEP.DOCUMENTS);
+        } else {
+          setStep(needsDates ? STEP.PREFERENCES : STEP.TRIP);
+        }
         window.scrollTo({ top: 0, behavior: "smooth" });
         toast.error("A few things still need your attention.");
       } else {
         toast.error(
-          friendlyError(error, "Could not submit the application."),
+          friendlyError(error, "Could not submit the booking."),
         );
       }
     } finally {
@@ -425,30 +506,15 @@ function DraftWizard({
     }
   }
 
-  if (submitted) {
-    return (
-      <SubmittedScreen
-        applicationId={applicationId}
-        referenceId={submitted.referenceId}
-        requiresPayment={submitted.requiresPayment}
-        customerName={app.customerName}
-        visaProductName={app.visaProductName}
-        destinationName={app.destinationName}
-        travellerCount={app.travellerCount}
-        total={formatMoney(app.pricing.total, app.pricing.currency)}
-      />
-    );
-  }
-
   const busy = saving || submitting;
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Complete your application"
+        title="Complete your booking"
         description={`${app.referenceId} · ${app.visaProductName} · ${app.destinationName}`}
         breadcrumbs={[
-          { label: "Applications", href: "/dashboard/applications" },
+          { label: "Bookings", href: "/dashboard/applications" },
           { label: "Draft" },
         ]}
         actions={
@@ -478,15 +544,42 @@ function DraftWizard({
         <IncompleteChecklist
           info={liveIncomplete}
           onFix={(target) => {
-            setStep(target === "travellers" ? 2 : 3);
-            window.scrollTo({ top: 0, behavior: "smooth" });
+            void goToStep(target === "travellers" ? STEP.TRAVELLERS : STEP.DOCUMENTS);
+          }}
+          onFixDates={() => {
+            void goToStep(STEP.PREFERENCES);
           }}
         />
       )}
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0 space-y-6">
-          {step === 1 && (
+          {step === STEP.CREDENTIALS && (
+            <CredentialsStep
+              applicationId={applicationId}
+              hasCredentials={credentials?.exists === true}
+              busy={busy}
+              onContinue={() => goToStep(STEP.PREFERENCES)}
+            />
+          )}
+
+          {step === STEP.PREFERENCES && (
+            <PreferencesStep
+              applicationId={applicationId}
+              app={app}
+              busy={busy}
+              onBack={() => goToStep(STEP.CREDENTIALS)}
+              onDirtyChange={(dirty) => {
+                prefsDirtyRef.current = dirty;
+              }}
+              onSaved={() => {
+                prefsDirtyRef.current = false;
+                void goToStep(STEP.TRIP, { discardDates: true });
+              }}
+            />
+          )}
+
+          {step === STEP.TRIP && (
             <TripStep
               trip={trip}
               setTrip={setTrip}
@@ -499,37 +592,39 @@ function DraftWizard({
                   : null
               }
               saving={saving}
-              onContinue={() => saveTripDetails(2)}
+              onBack={() => goToStep(STEP.PREFERENCES)}
+              onContinue={() => saveTripDetails(STEP.TRAVELLERS)}
             />
           )}
 
-          {step === 2 && (
+          {step === STEP.TRAVELLERS && (
             <TravellersStep
               applicationId={applicationId}
               applicants={draft.applicants}
               travellerCount={trip.travellerCount}
               requiredFields={requiredFields}
               busy={busy}
-              onBack={() => goToStep(1)}
-              onContinue={() => goToStep(3)}
+              onBack={() => goToStep(STEP.TRIP)}
+              onContinue={() => goToStep(STEP.DOCUMENTS)}
               onTravellerCountChange={setTravellerCount}
             />
           )}
 
-          {step === 3 && (
+          {step === STEP.DOCUMENTS && (
             <DocumentsStep
               applicationId={applicationId}
               checklist={checklist}
               canUpload={checklist?.canUpload ?? true}
               busy={busy}
-              onBack={() => goToStep(2)}
-              onContinue={() => goToStep(4)}
+              onBack={() => goToStep(STEP.TRAVELLERS)}
+              onContinue={() => goToStep(STEP.REVIEW)}
             />
           )}
 
-          {step === 4 && (
+          {step === STEP.REVIEW && (
             <ReviewStep
               app={app}
+              credentials={credentials}
               trip={trip}
               applicants={draft.applicants}
               requiredFields={requiredFields}
@@ -559,7 +654,7 @@ function DraftWizard({
             processingTimeMaxDays={product?.processingTimeMaxDays}
             processingTimeNote={product?.processingTimeNote}
             isDemoContent={product?.isDemoContent}
-            footnote="Fees are re-checked against the catalogue on our server when you submit. Payment is a separate, secure step."
+            footnote="Fees are re-checked against the catalogue on our server when you submit. You pay only after your appointment date is confirmed."
           />
         </div>
       </div>
@@ -612,12 +707,15 @@ function StepFooter({
   continueLabel = "Save and continue",
   busy,
   continueIcon,
+  continueDisabled = false,
 }: {
   onBack?: () => void;
   onContinue: () => void;
   continueLabel?: string;
   busy: boolean;
   continueIcon?: React.ReactNode;
+  /** Blocks Continue without showing the busy spinner. */
+  continueDisabled?: boolean;
 }) {
   return (
     <div className="flex flex-col-reverse gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
@@ -629,7 +727,12 @@ function StepFooter({
       ) : (
         <span />
       )}
-      <Button onClick={onContinue} disabled={busy} size="lg" className="sm:min-w-44">
+      <Button
+        onClick={onContinue}
+        disabled={busy || continueDisabled}
+        size="lg"
+        className="sm:min-w-44"
+      >
         {busy ? (
           <Loader2 className="size-4 animate-spin" aria-hidden />
         ) : (
@@ -643,7 +746,109 @@ function StepFooter({
 }
 
 /* -------------------------------------------------------------------------- */
-/*                               step 1 — trip                                */
+/*                       step 1 — appointment portal login                    */
+/* -------------------------------------------------------------------------- */
+
+function CredentialsStep({
+  applicationId,
+  hasCredentials,
+  busy,
+  onContinue,
+}: {
+  applicationId: Id<"applications">;
+  hasCredentials: boolean;
+  busy: boolean;
+  onContinue: () => void;
+}) {
+  return (
+    <Card className="animate-fade-up gap-0 py-0">
+      <div className="space-y-6 p-6 sm:p-7">
+        <FormSection
+          icon={KeyRound}
+          title="Appointment portal login"
+          description="We book your appointment date on the official appointment website, so we need your login for it."
+        >
+          <PortalCredentialsForm target={{ kind: "application", applicationId }} />
+        </FormSection>
+
+        {!hasCredentials && (
+          <p className="text-xs text-muted-foreground">
+            Save your login to continue. We cannot book an appointment without it.
+          </p>
+        )}
+
+        <StepFooter
+          onContinue={onContinue}
+          busy={busy}
+          continueDisabled={!hasCredentials}
+          continueLabel="Continue"
+        />
+      </div>
+    </Card>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                         step 2 — appointment dates                         */
+/* -------------------------------------------------------------------------- */
+
+function PreferencesStep({
+  applicationId,
+  app,
+  busy,
+  onBack,
+  onDirtyChange,
+  onSaved,
+}: {
+  applicationId: Id<"applications">;
+  app: NonNullable<DraftData>["application"];
+  busy: boolean;
+  onBack: () => void;
+  onDirtyChange: (dirty: boolean) => void;
+  onSaved: () => void;
+}) {
+  const setPreferences = useMutation(api.appointments.setAppointmentPreferences);
+
+  return (
+    <Card className="animate-fade-up gap-0 py-0">
+      <div className="space-y-6 p-6 sm:p-7">
+        <FormSection
+          icon={CalendarDays}
+          title="Appointment dates"
+          description="Pick the days you would like your appointment, and any days you cannot do. A preferred date is not a confirmed appointment. We confirm one and let you know."
+        >
+          <AppointmentPreferencesForm
+            initial={{
+              preferredDates: app.appointment?.preferredDates ?? [],
+              unavailableDates: app.appointment?.unavailableDates ?? [],
+              hasPreviousVisaRejection: app.hasPreviousVisaRejection,
+              previousVisaRejectionNote: app.previousVisaRejectionNote,
+            }}
+            confirmedDate={
+              app.appointment?.status === "confirmed"
+                ? app.appointment.confirmedDate
+                : undefined
+            }
+            locked={app.appointment?.status === "confirmed"}
+            saveLabel="Save and continue"
+            onSave={(values) => setPreferences({ applicationId, ...values })}
+            onSaved={onSaved}
+            onDirtyChange={onDirtyChange}
+            secondaryAction={
+              <Button variant="ghost" onClick={onBack} disabled={busy}>
+                <ArrowLeft className="size-4" aria-hidden />
+                Back
+              </Button>
+            }
+          />
+        </FormSection>
+      </div>
+    </Card>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                            step 3 — trip details                           */
 /* -------------------------------------------------------------------------- */
 
 interface TripState {
@@ -653,8 +858,6 @@ interface TripState {
   intendedArrivalDate: string;
   intendedDepartureDate: string;
   previousTravelHistory: string;
-  hasPreviousVisaRejection: boolean;
-  previousVisaRejectionNote: string;
   customerPhone: string;
 }
 
@@ -663,12 +866,14 @@ function TripStep({
   setTrip,
   dateError,
   saving,
+  onBack,
   onContinue,
 }: {
   trip: TripState;
   setTrip: React.Dispatch<React.SetStateAction<TripState>>;
   dateError: string | null;
   saving: boolean;
+  onBack: () => void;
   onContinue: () => void;
 }) {
   const purposeId = React.useId();
@@ -684,7 +889,7 @@ function TripStep({
         <FormSection
           icon={Plane}
           title="Your trip"
-          description="The basics we need to price the application and prepare your file."
+          description="The basics we need to price the booking and prepare your file."
         >
           <FieldGrid>
             <Field
@@ -792,46 +997,10 @@ function TripStep({
               />
             </Field>
 
-            <div className="rounded-xl border border-border bg-surface p-4">
-              <div className="flex items-start gap-3">
-                <Checkbox
-                  id="rejected"
-                  checked={trip.hasPreviousVisaRejection}
-                  onCheckedChange={(value) =>
-                    set("hasPreviousVisaRejection", value === true)
-                  }
-                  className="mt-0.5"
-                />
-                <div className="space-y-0.5">
-                  <Label htmlFor="rejected" className="text-[13px] font-medium">
-                    I have had a visa refused before
-                  </Label>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    Declaring a refusal now avoids delays later. It does not disqualify
-                    your application.
-                  </p>
-                </div>
-              </div>
-
-              {trip.hasPreviousVisaRejection && (
-                <div className="mt-4 animate-fade-up">
-                  <Field label="What happened?" hint="Which country, roughly when, and the reason given.">
-                    <Textarea
-                      rows={2}
-                      value={trip.previousVisaRejectionNote}
-                      onChange={(event) =>
-                        set("previousVisaRejectionNote", event.target.value)
-                      }
-                      placeholder="Schengen visa refused in 2023 — insufficient funds shown."
-                    />
-                  </Field>
-                </div>
-              )}
-            </div>
           </div>
         </FormSection>
 
-        <StepFooter onContinue={onContinue} busy={saving} />
+        <StepFooter onBack={onBack} onContinue={onContinue} busy={saving} />
       </div>
     </Card>
   );
@@ -1090,7 +1259,7 @@ function TravellersStep({
                         !applicant.isPrimary && (
                           <ConfirmDialog
                             title="Remove this traveller?"
-                            description={`${name || "This traveller"} and any documents uploaded for them will be removed from the application.`}
+                            description={`${name || "This traveller"} and any documents uploaded for them will be removed from the booking.`}
                             confirmLabel="Remove traveller"
                             destructive
                             onConfirm={() => handleRemove(applicant._id)}
@@ -1171,7 +1340,7 @@ function TravellersStep({
                 </>
               ) : (
                 <>
-                  Everyone on this application is listed. Adding another updates
+                  Everyone on this booking is listed. Adding another updates
                   the total.
                 </>
               )}
@@ -1379,7 +1548,7 @@ function DocumentsStep({
 
         {!canUpload && (
           <p className="rounded-xl border border-warning/30 bg-warning-soft px-4 py-3 text-sm text-foreground">
-            This application is no longer accepting uploads. Contact the VisaDrive team
+            This booking is no longer accepting uploads. Contact the VisaDrive team
             if you need to send a document.
           </p>
         )}
@@ -1396,6 +1565,7 @@ function DocumentsStep({
 
 function ReviewStep({
   app,
+  credentials,
   trip,
   applicants,
   requiredFields,
@@ -1410,6 +1580,7 @@ function ReviewStep({
   onSubmit,
 }: {
   app: NonNullable<DraftData>["application"];
+  credentials: FunctionReturnType<typeof api.appointmentCredentials.getSummary> | undefined;
   trip: TripState;
   applicants: Doc<"applicants">[];
   requiredFields: Set<string>;
@@ -1437,15 +1608,106 @@ function ReviewStep({
   const blockers =
     travellersShort || travellersMissing.length > 0 || mandatoryMissing.length > 0;
 
+  const preferredDates = app.appointment?.preferredDates ?? [];
+  const unavailableDates = app.appointment?.unavailableDates ?? [];
+
   return (
     <div className="animate-fade-up space-y-6">
+      <Card className="gap-0 py-0">
+        <div className="space-y-5 p-6 sm:p-7">
+          <FormSection
+            icon={KeyRound}
+            title="Appointment portal login"
+            aside={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onEdit(STEP.CREDENTIALS)}
+                disabled={busy}
+              >
+                Edit
+              </Button>
+            }
+          >
+            {credentials?.exists ? (
+              <dl className="grid gap-4 sm:grid-cols-2">
+                <Summary label="Login ID" value={credentials.loginIdHint ?? "Saved"} />
+                <Summary label="Password and security answers" value="Saved, hidden" />
+              </dl>
+            ) : (
+              <p className="text-sm text-warning">
+                No appointment portal login saved yet.
+              </p>
+            )}
+          </FormSection>
+        </div>
+      </Card>
+
+      <Card className="gap-0 py-0">
+        <div className="space-y-5 p-6 sm:p-7">
+          <FormSection
+            icon={CalendarDays}
+            title="Appointment dates"
+            aside={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onEdit(STEP.PREFERENCES)}
+                disabled={busy}
+              >
+                Edit
+              </Button>
+            }
+          >
+            <dl className="grid gap-4 sm:grid-cols-2">
+              <Summary
+                label="Preferred dates"
+                value={
+                  preferredDates.length > 0
+                    ? preferredDates.map((d) => formatDate(d)).join(", ")
+                    : "None chosen yet"
+                }
+              />
+              <Summary
+                label="Unavailable dates"
+                value={
+                  unavailableDates.length > 0
+                    ? unavailableDates.map((d) => formatDate(d)).join(", ")
+                    : "None"
+                }
+              />
+              <Summary
+                label="Previous visa refusal"
+                value={
+                  app.hasPreviousVisaRejection === undefined
+                    ? "Not answered"
+                    : app.hasPreviousVisaRejection
+                      ? `Yes${app.previousVisaRejectionNote ? `: ${app.previousVisaRejectionNote}` : ""}`
+                      : "No"
+                }
+              />
+            </dl>
+            {preferredDates.length === 0 && (
+              <p className="mt-3 text-xs text-warning">
+                Choose at least one preferred date before you submit.
+              </p>
+            )}
+          </FormSection>
+        </div>
+      </Card>
+
       <Card className="gap-0 py-0">
         <div className="space-y-6 p-6 sm:p-7">
           <FormSection
             icon={Plane}
             title="Trip details"
             aside={
-              <Button variant="ghost" size="sm" onClick={() => onEdit(1)} disabled={busy}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onEdit(STEP.TRIP)}
+                disabled={busy}
+              >
                 Edit
               </Button>
             }
@@ -1471,10 +1733,6 @@ function ReviewStep({
                     : "Not provided"
                 }
               />
-              <Summary
-                label="Previous refusal"
-                value={trip.hasPreviousVisaRejection ? "Declared" : "None declared"}
-              />
             </dl>
           </FormSection>
         </div>
@@ -1487,7 +1745,7 @@ function ReviewStep({
             title="Travellers"
             description={`${applicants.length} of ${trip.travellerCount} added`}
             aside={
-              <Button variant="ghost" size="sm" onClick={() => onEdit(2)} disabled={busy}>
+              <Button variant="ghost" size="sm" onClick={() => onEdit(STEP.TRAVELLERS)} disabled={busy}>
                 Edit
               </Button>
             }
@@ -1528,7 +1786,7 @@ function ReviewStep({
           {travellersShort && (
             <p className="text-xs text-warning">
               You selected {trip.travellerCount} travellers but added{" "}
-              {applicants.length}. Add the rest, or reduce the count in step one.
+              {applicants.length}. Add the rest, or reduce the count in trip details.
             </p>
           )}
         </div>
@@ -1545,7 +1803,7 @@ function ReviewStep({
                 : `${mandatory.length - mandatoryMissing.length} of ${mandatory.length} required documents uploaded`
             }
             aside={
-              <Button variant="ghost" size="sm" onClick={() => onEdit(3)} disabled={busy}>
+              <Button variant="ghost" size="sm" onClick={() => onEdit(STEP.DOCUMENTS)} disabled={busy}>
                 Edit
               </Button>
             }
@@ -1570,6 +1828,11 @@ function ReviewStep({
       <Card className="gap-0 py-0">
         <div className="space-y-5 p-6 sm:p-7">
           <FormSection icon={CreditCard} title="What you will pay" />
+
+          <p className="text-sm text-muted-foreground">
+            Nothing is charged now. Payment opens after your appointment date is
+            confirmed.
+          </p>
 
           <dl className="space-y-2.5 text-sm">
             <ReviewLine
@@ -1616,7 +1879,7 @@ function ReviewStep({
               </Label>
               <p className="text-xs leading-relaxed text-muted-foreground">
                 You confirm the information provided is accurate and authorise VisaDrive
-                to process this application. Read our{" "}
+                to process this booking. Read our{" "}
                 <Link href="/terms" className="underline underline-offset-2 hover:text-foreground">
                   terms
                 </Link>{" "}
@@ -1644,7 +1907,7 @@ function ReviewStep({
           )}
 
           <div className="flex flex-col-reverse gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
-            <Button variant="ghost" onClick={() => onEdit(3)} disabled={busy}>
+            <Button variant="ghost" onClick={() => onEdit(STEP.DOCUMENTS)} disabled={busy}>
               <ArrowLeft className="size-4" aria-hidden />
               Back
             </Button>
@@ -1659,7 +1922,7 @@ function ReviewStep({
               ) : (
                 <Send className="size-4" aria-hidden />
               )}
-              {submitting ? "Submitting…" : "Submit application"}
+              {submitting ? "Submitting…" : "Submit booking"}
             </Button>
           </div>
         </div>
@@ -1693,37 +1956,39 @@ function ReviewLine({ label, value }: { label: string; value: string }) {
 function SubmittedScreen({
   applicationId,
   referenceId,
-  requiresPayment,
+  status,
   customerName,
+  customerEmail,
+  customerPhone,
   visaProductName,
   destinationName,
   travellerCount,
-  total,
+  preferredDates,
 }: {
   applicationId: Id<"applications">;
   referenceId: string;
-  requiresPayment: boolean;
+  status: Doc<"applications">["status"];
   customerName: string;
+  customerEmail: string;
+  customerPhone?: string;
   visaProductName: string;
   destinationName: string;
   travellerCount: number;
-  total: string;
+  preferredDates: number[];
 }) {
   const firstName = customerName.trim().split(/\s+/)[0] ?? "";
   const nextSteps = [
     {
-      title: requiresPayment ? "Complete your payment" : "We start the review",
-      body: requiresPayment
-        ? "Your application is held until payment clears. It takes under a minute."
-        : "A visa specialist checks your details and documents against the consulate's requirements.",
+      title: "We confirm your appointment date",
+      body: "We check your preferred dates against what is available and confirm one. A preferred date is not a confirmed appointment.",
     },
     {
-      title: "We verify your documents",
-      body: "If anything needs replacing you will get a notification here with exactly what to change.",
+      title: "Payment opens after confirmation",
+      body: "You pay once your date is confirmed. We will notify you, and the pay button appears on your booking.",
     },
     {
       title: "Track every status change",
-      body: "Your application timeline updates as we lodge, follow up and return your passport.",
+      body: "Your booking timeline updates as we lodge, follow up and return your passport.",
     },
   ];
 
@@ -1736,15 +2001,15 @@ function SubmittedScreen({
           <Check className="size-8" aria-hidden strokeWidth={2.5} />
         </span>
         <p className="animate-fade-up mt-5 text-eyebrow text-success">
-          Application submitted
+          Booking submitted
         </p>
         <h1 className="animate-fade-up mt-2 text-3xl font-semibold tracking-tight text-balance">
           {firstName ? `Thank you, ${firstName}!` : "Thank you!"}
         </h1>
         <p className="animate-fade-up mt-2.5 max-w-md leading-relaxed text-muted-foreground">
-          Your {visaProductName} application for {destinationName} is with our team. We
-          have everything we need to begin — keep your reference handy, it identifies
-          this application in every message from us.
+          Pending appointment confirmation. We will notify you when your date is
+          confirmed, and payment opens then. Keep your reference handy, it identifies
+          this booking in every message from us.
         </p>
       </div>
 
@@ -1756,15 +2021,18 @@ function SubmittedScreen({
               {referenceId}
             </p>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => window.print()}
-            className="print:hidden"
-          >
-            <Printer className="size-4" aria-hidden />
-            Print
-          </Button>
+          <div className="flex items-center gap-3">
+            <ApplicationStatusBadge status={status} audience="customer" />
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => window.print()}
+              className="print:hidden"
+            >
+              <Printer className="size-4" aria-hidden />
+              Print
+            </Button>
+          </div>
         </div>
 
         <dl className="grid gap-4 p-5 sm:grid-cols-2">
@@ -1774,7 +2042,17 @@ function SubmittedScreen({
             label="Travellers"
             value={`${travellerCount} ${travellerCount === 1 ? "traveller" : "travellers"}`}
           />
-          <Summary label="Total" value={total} />
+          <Summary
+            label="Preferred appointment dates"
+            value={
+              preferredDates.length > 0
+                ? preferredDates.map((d) => formatDate(d)).join(", ")
+                : "None chosen"
+            }
+          />
+          <Summary label="Name" value={customerName} />
+          <Summary label="Email" value={customerEmail} />
+          {customerPhone && <Summary label="Phone" value={customerPhone} />}
         </dl>
       </Card>
 
@@ -1802,20 +2080,12 @@ function SubmittedScreen({
       </Card>
 
       <div className="flex flex-col gap-2 pb-4 sm:flex-row-reverse print:hidden">
-        {requiresPayment ? (
-          <Button asChild size="lg" className="sm:flex-1">
-            <Link href={`/checkout/${applicationId}`}>
-              Continue to secure payment
-              <ArrowRight className="size-4" aria-hidden />
-            </Link>
-          </Button>
-        ) : (
-          <Button asChild size="lg" className="sm:flex-1">
-            <Link href={`/dashboard/applications/${applicationId}`}>
-              View my application
-            </Link>
-          </Button>
-        )}
+        <Button asChild size="lg" className="sm:flex-1">
+          <Link href={`/dashboard/applications/${applicationId}`}>
+            View my booking
+            <ArrowRight className="size-4" aria-hidden />
+          </Link>
+        </Button>
         <Button asChild variant="outline" size="lg" className="sm:flex-1">
           <Link href="/dashboard">Back to dashboard</Link>
         </Button>

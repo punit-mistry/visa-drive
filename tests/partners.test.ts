@@ -18,9 +18,11 @@ import { describe, expect, test } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import type { Doc, Id } from "../convex/_generated/dataModel";
 import {
+  addPreferredDate,
   as,
   codeOf,
   drainScheduled,
+  futureDate,
   makeApplication,
   makeCatalogue,
   makeUser,
@@ -142,6 +144,43 @@ async function makePartnerBooking(
   });
 
   return { applicationId, traveller };
+}
+
+/**
+ * Save an appointment-portal login for the application's partner customer
+ * (not linked to the application: submit links it).
+ */
+async function addPortalLogin(
+  t: T,
+  partner: PartnerFixture,
+  applicationId: Id<"applications">,
+): Promise<void> {
+  await t.run(async (ctx) => {
+    const application = await ctx.db.get(applicationId);
+    const customer = await ctx.db
+      .query("partnerCustomers")
+      .withIndex("by_partner_user", (q) =>
+        q.eq("partnerId", partner.partnerId).eq("userId", application!.userId),
+      )
+      .first();
+    const now = Date.now();
+    await ctx.db.insert("appointmentCredentials", {
+      scope: "partnerCustomer",
+      partnerId: partner.partnerId,
+      partnerCustomerId: customer!._id,
+      loginIdCipher: "v1:test:test",
+      passwordCipher: "v1:test:test",
+      securityQuestions: [1, 2, 3].map((n) => ({
+        question: `Question ${n}`,
+        answerCipher: "v1:test:test",
+      })),
+      loginIdHint: "ra•••@example.test",
+      keyVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+      updatedByUserId: partner.login.id,
+    });
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -684,6 +723,8 @@ describe("partner bookings", () => {
       applicationId: draft.applicationId,
       data: { firstName: "Rahul", lastName: "Mehta", isPrimary: true },
     });
+    await addPortalLogin(t, partner, draft.applicationId);
+    await addPreferredDate(signedIn, draft.applicationId);
     await signedIn.mutation(api.applications.submit, {
       applicationId: draft.applicationId,
       acceptTerms: true,
@@ -755,6 +796,8 @@ describe("partner bookings", () => {
       value: 50_000,
     });
 
+    await addPortalLogin(t, partner, draft.applicationId);
+    await addPreferredDate(signedIn, draft.applicationId);
     const submitted = await signedIn.mutation(api.applications.submit, {
       applicationId: draft.applicationId,
       acceptTerms: true,
@@ -794,6 +837,8 @@ describe("partner bookings", () => {
       applicationId: draft.applicationId,
       data: { firstName: "Rahul", lastName: "Mehta", isPrimary: true },
     });
+    await addPortalLogin(t, partner, draft.applicationId);
+    await addPreferredDate(signedIn, draft.applicationId);
     await signedIn.mutation(api.applications.submit, {
       applicationId: draft.applicationId,
       acceptTerms: true,
@@ -821,6 +866,8 @@ describe("partner bookings", () => {
       applicationId: draft.applicationId,
       data: { firstName: "Rahul", lastName: "Mehta", isPrimary: true },
     });
+    await addPortalLogin(t, partner, draft.applicationId);
+    await addPreferredDate(signedIn, draft.applicationId);
     await signedIn.mutation(api.applications.submit, {
       applicationId: draft.applicationId,
       acceptTerms: true,
@@ -834,6 +881,63 @@ describe("partner bookings", () => {
     const row = await t.run((ctx) => ctx.db.get(partner.partnerId));
     expect(row?.bookingCount).toBe(0);
     expect(row?.grossVolume).toBe(0);
+
+    await drainScheduled();
+  });
+});
+
+describe("partner submit rules", () => {
+  async function startDraft(t: T, travellerCount = 1) {
+    const partner = await makePartner(t);
+    const cat = await makeCatalogue(t);
+    const signedIn = as(t, partner.login.clerkId);
+    const draft = await signedIn.mutation(api.partnerBookings.createDraft, {
+      visaProductId: cat.productId,
+      travellerCount,
+      newCustomer: { fullName: "Rahul Kumar Mehta", email: "rahul@example.test" },
+    });
+    return { partner, signedIn, draft };
+  }
+
+  test("a partner submit needs the portal login", async () => {
+    const t = newTest();
+    const { signedIn, draft } = await startDraft(t);
+    await addPreferredDate(signedIn, draft.applicationId);
+
+    const result = await codeOf(() =>
+      signedIn.mutation(api.applications.submit, {
+        applicationId: draft.applicationId,
+        acceptTerms: true,
+      }),
+    );
+    expect(result).toBe("INCOMPLETE_APPLICATION");
+  });
+
+  test("submit builds the applicant from the customer's name and links the saved login", async () => {
+    const t = newTest();
+    const { partner, signedIn, draft } = await startDraft(t, 3);
+    await addPortalLogin(t, partner, draft.applicationId);
+    await addPreferredDate(signedIn, draft.applicationId);
+
+    await signedIn.mutation(api.applications.submit, {
+      applicationId: draft.applicationId,
+      acceptTerms: true,
+    });
+
+    const { row, applicants } = await t.run(async (ctx) => ({
+      row: await ctx.db.get(draft.applicationId),
+      applicants: await ctx.db
+        .query("applicants")
+        .withIndex("by_applicationId", (q) => q.eq("applicationId", draft.applicationId))
+        .collect(),
+    }));
+    expect(row?.status).toBe("submitted");
+    expect(row?.portalCredentialId).toBeDefined();
+    expect(row?.travellerCount).toBe(1);
+    expect(applicants).toHaveLength(1);
+    expect(applicants[0].isPrimary).toBe(true);
+    expect(applicants[0].firstName).toBe("Rahul Kumar");
+    expect(applicants[0].lastName).toBe("Mehta");
 
     await drainScheduled();
   });
@@ -1086,6 +1190,7 @@ describe("the direct booking flow is unchanged", () => {
       applicationId,
       data: { firstName: "Asha", lastName: "Rao", isPrimary: true },
     });
+    await addPreferredDate(signedIn, applicationId);
 
     const result = await signedIn.mutation(api.applications.submit, {
       applicationId,
@@ -1156,9 +1261,17 @@ describe("paying for a partner booking", () => {
       applicationId: draft.applicationId,
       data: { firstName: "Rahul", lastName: "Mehta", isPrimary: true },
     });
+    await addPortalLogin(t, partner, draft.applicationId);
+    await addPreferredDate(signedIn, draft.applicationId);
     await signedIn.mutation(api.applications.submit, {
       applicationId: draft.applicationId,
       acceptTerms: true,
+    });
+
+    // Payment opens only once staff have confirmed the appointment.
+    await as(t, admin.clerkId).mutation(api.appointments.confirmAppointment, {
+      applicationId: draft.applicationId,
+      date: futureDate(10),
     });
 
     // The traveller (the owner) starts checkout from their own portal.

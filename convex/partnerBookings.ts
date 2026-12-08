@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { mutation, query } from "./_generated/server";
 import { applicationStatus } from "./schema";
 import { authError, requirePartner } from "./lib/auth";
@@ -15,6 +15,15 @@ import {
   resolvePartnerQuote,
 } from "./lib/partners";
 import { generateReference } from "./lib/references";
+import {
+  appointmentSummary,
+  isBookingLocked,
+  isPaymentAvailable,
+  withoutStaffNote,
+} from "./lib/appointments";
+import { applyTravelerToApplication } from "./lib/travellers";
+import { APPLICATION_STATUS_CONFIG } from "../lib/constants/statuses";
+import type { ApplicationStatus } from "../lib/constants/statuses";
 import { recountApplicationDocuments } from "./documents";
 import { isStaffRole } from "../lib/constants/roles";
 
@@ -285,6 +294,10 @@ export const myCustomer = query({
           status: b.status,
           paymentStatus: b.paymentStatus,
           isDraft: b.isDraft,
+          // Status, date and preferred count only — never the staff note.
+          appointment: appointmentSummary(b),
+          paymentAvailable: isPaymentAvailable(b),
+          travellerCount: b.travellerCount,
           total: b.partnerMargin?.partnerPrice ?? b.pricing.total,
           margin: b.partnerMargin?.marginAmount ?? 0,
           currency: b.pricing.currency,
@@ -613,6 +626,9 @@ export const listMine = query({
           status: a.status,
           paymentStatus: a.paymentStatus,
           isDraft: a.isDraft,
+          // Status, date and preferred count only — never the staff note.
+          appointment: appointmentSummary(a),
+          paymentAvailable: isPaymentAvailable(a),
           travellerCount: a.travellerCount,
           total: a.partnerMargin?.partnerPrice ?? a.pricing.total,
           basePrice: a.partnerMargin?.basePrice ?? a.pricing.total,
@@ -691,10 +707,12 @@ export const getMine = query({
 
     return {
       application: {
-        ...application,
+        // `appointment.staffNote` is the office's; it is stripped here.
+        ...withoutStaffNote(application),
         // Who inside VisaDrive is handling it is internal.
         assignedAgentId: undefined,
       },
+      paymentAvailable: isPaymentAvailable(application),
       applicants,
       documents,
       documentRequests,
@@ -789,5 +807,606 @@ export const discardDraft = mutation({
     await recountPartner(ctx, partner._id);
 
     return null;
+  },
+});
+
+/* -------------------------------------------------------------------------- */
+/*                 customer profile, saved travellers, documents              */
+/* -------------------------------------------------------------------------- */
+
+const MAX_SAVED_TRAVELLERS = 50;
+
+async function loadOwnCustomer(
+  ctx: { db: QueryCtx["db"] },
+  partnerId: Id<"partners">,
+  partnerCustomerId: Id<"partnerCustomers">,
+): Promise<Doc<"partnerCustomers">> {
+  const row = await ctx.db.get(partnerCustomerId);
+  // One answer for "not yours" and "does not exist".
+  if (!row || row.partnerId !== partnerId) {
+    authError("NOT_FOUND", "That customer is not on your account.");
+  }
+  return row;
+}
+
+async function loadOwnApplication(
+  ctx: { db: QueryCtx["db"] },
+  partnerId: Id<"partners">,
+  applicationId: Id<"applications">,
+): Promise<Doc<"applications">> {
+  const application = await ctx.db.get(applicationId);
+  if (!application || application.partnerId !== partnerId) {
+    authError("NOT_FOUND", "That booking is not on your account.");
+  }
+  return application;
+}
+
+async function customerForApplication(
+  ctx: { db: QueryCtx["db"] },
+  partnerId: Id<"partners">,
+  application: Doc<"applications">,
+): Promise<Doc<"partnerCustomers">> {
+  const customer = await ctx.db
+    .query("partnerCustomers")
+    .withIndex("by_partner_user", (q) =>
+      q.eq("partnerId", partnerId).eq("userId", application.userId),
+    )
+    .first();
+  if (!customer) authError("NOT_FOUND", "That customer is not on your account.");
+  return customer;
+}
+
+/** The applicant side of a booking: open until the office takes it over. */
+function assertPartnerCanEdit(application: Doc<"applications">): void {
+  if (isBookingLocked(application)) {
+    throw new ConvexError({
+      code: "BOOKING_LOCKED",
+      message:
+        "The appointment is confirmed or paid, so traveller details can no longer be changed here. Contact VisaDrive to change details after confirmation or payment.",
+    });
+  }
+  const config = APPLICATION_STATUS_CONFIG[application.status as ApplicationStatus];
+  if (!config?.customerCanUpload) {
+    throw new ConvexError({
+      code: "APPLICATION_LOCKED",
+      message:
+        "This booking is already being processed and can no longer be edited. Contact VisaDrive if something is wrong.",
+    });
+  }
+}
+
+/** Names of the fields whose value differs — never the values themselves. */
+function changedFieldNames(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): string[] {
+  const names: string[] = [];
+  for (const key of Object.keys(after)) {
+    if (JSON.stringify(before[key] ?? null) !== JSON.stringify(after[key] ?? null)) {
+      names.push(key);
+    }
+  }
+  return names;
+}
+
+/**
+ * Edit a customer's profile. No new records: the email change updates the
+ * partner's own row, and touches the linked `users` row only when that row is
+ * a `pending:` placeholder used by no other agency's customer — a real
+ * signed-up account's email is never rewritten from here.
+ */
+export const updateCustomerProfile = mutation({
+  args: {
+    partnerCustomerId: v.id("partnerCustomers"),
+    fullName: v.string(),
+    email: v.string(),
+    phone: v.optional(v.string()),
+    reference: v.optional(v.string()),
+    notes: v.optional(v.string()),
+  },
+  returns: v.object({
+    partnerCustomerId: v.id("partnerCustomers"),
+    changedFields: v.array(v.string()),
+  }),
+  handler: async (ctx, args) => {
+    const { user, partner } = await requirePartner(ctx);
+    const row = await loadOwnCustomer(ctx, partner._id, args.partnerCustomerId);
+
+    const fullName = requireText(args.fullName, "Customer name", { min: 2, max: 120 });
+    const email = normaliseEmail(args.email);
+    if (!email.includes("@")) {
+      throw new ConvexError({
+        code: "VALIDATION",
+        message: "Enter a valid email address for the customer.",
+        field: "email",
+      });
+    }
+    const phone = cleanText(args.phone, 24);
+    const reference = cleanText(args.reference, 80);
+    const notes = cleanText(args.notes, 1000);
+
+    if (email !== row.email) {
+      const duplicate = await ctx.db
+        .query("partnerCustomers")
+        .withIndex("by_partner_email", (q) =>
+          q.eq("partnerId", partner._id).eq("email", email),
+        )
+        .first();
+      if (duplicate && duplicate._id !== row._id) {
+        throw new ConvexError({
+          code: "VALIDATION",
+          message: "Another of your customers already uses that email address.",
+          field: "email",
+        });
+      }
+
+      const linked = await ctx.db.get(row.userId);
+      if (linked && linked.clerkId.startsWith("pending:")) {
+        const sharedWith = await ctx.db
+          .query("partnerCustomers")
+          .withIndex("by_userId", (q) => q.eq("userId", row.userId))
+          .take(2);
+        const taken = await ctx.db
+          .query("users")
+          .withIndex("by_email", (q) => q.eq("email", email))
+          .first();
+        if (taken && taken._id !== linked._id) {
+          throw new ConvexError({
+            code: "VALIDATION",
+            message:
+              "That email already belongs to another VisaDrive account. Add them as a new customer instead.",
+            field: "email",
+          });
+        }
+        if (sharedWith.length <= 1) {
+          await ctx.db.patch(linked._id, {
+            email,
+            clerkId: `pending:${email}`,
+            fullName,
+            phone,
+          });
+        }
+      }
+    }
+
+    const changedFields = changedFieldNames(
+      {
+        fullName: row.fullName,
+        email: row.email,
+        phone: row.phone,
+        reference: row.reference,
+        notes: row.notes,
+      },
+      { fullName, email, phone, reference, notes },
+    );
+
+    if (changedFields.length > 0) {
+      await ctx.db.patch(row._id, {
+        fullName,
+        email,
+        phone,
+        reference,
+        notes,
+        updatedAt: Date.now(),
+      });
+      await recordAudit(ctx, {
+        actor: user,
+        action: AUDIT_ACTIONS.PARTNER_CUSTOMER_UPDATED,
+        entityType: "partner",
+        entityId: partner._id,
+        summary: `${partner.agencyName} updated the customer ${fullName} (${changedFields.join(", ")})`,
+        after: { partnerCustomerId: row._id, changedFields },
+      });
+    }
+
+    return { partnerCustomerId: row._id, changedFields };
+  },
+});
+
+const travellerFields = {
+  label: v.optional(v.string()),
+  firstName: v.string(),
+  middleName: v.optional(v.string()),
+  lastName: v.string(),
+  dateOfBirth: v.optional(v.number()),
+  gender: v.optional(v.string()),
+  nationality: v.optional(v.string()),
+  maritalStatus: v.optional(v.string()),
+  occupation: v.optional(v.string()),
+  email: v.optional(v.string()),
+  phone: v.optional(v.string()),
+  address: v.optional(
+    v.object({
+      line1: v.string(),
+      line2: v.optional(v.string()),
+      city: v.string(),
+      state: v.optional(v.string()),
+      postalCode: v.optional(v.string()),
+      country: v.string(),
+    }),
+  ),
+  passportNumber: v.optional(v.string()),
+  passportIssueDate: v.optional(v.number()),
+  passportExpiryDate: v.optional(v.number()),
+  passportIssuingCountry: v.optional(v.string()),
+  passportIssuingAuthority: v.optional(v.string()),
+};
+
+function validateTravellerInput(args: {
+  firstName: string;
+  lastName: string;
+  dateOfBirth?: number;
+  passportNumber?: string;
+  passportIssueDate?: number;
+  passportExpiryDate?: number;
+}) {
+  const bad = (message: string, field: string): never => {
+    throw new ConvexError({ code: "VALIDATION", message, field });
+  };
+  if (args.firstName.trim().length < 1) bad("Enter the traveller's first name.", "firstName");
+  if (args.lastName.trim().length < 1) bad("Enter the traveller's last name.", "lastName");
+  if (args.dateOfBirth !== undefined && args.dateOfBirth > Date.now()) {
+    bad("Date of birth cannot be in the future.", "dateOfBirth");
+  }
+  const passport = args.passportNumber?.trim();
+  if (passport && !/^[A-Za-z0-9]{5,15}$/.test(passport)) {
+    bad("Passport numbers are 5 to 15 letters and digits, with no spaces.", "passportNumber");
+  }
+  if (
+    args.passportIssueDate !== undefined &&
+    args.passportExpiryDate !== undefined &&
+    args.passportExpiryDate <= args.passportIssueDate
+  ) {
+    bad("Passport expiry must be after the issue date.", "passportExpiryDate");
+  }
+}
+
+function travellerPayload(args: {
+  label?: string;
+  firstName: string;
+  middleName?: string;
+  lastName: string;
+  dateOfBirth?: number;
+  gender?: string;
+  nationality?: string;
+  maritalStatus?: string;
+  occupation?: string;
+  email?: string;
+  phone?: string;
+  address?: Doc<"travelers">["address"];
+  passportNumber?: string;
+  passportIssueDate?: number;
+  passportExpiryDate?: number;
+  passportIssuingCountry?: string;
+  passportIssuingAuthority?: string;
+}) {
+  validateTravellerInput(args);
+  const firstName = requireText(args.firstName, "First name", { min: 1, max: 60 });
+  const lastName = requireText(args.lastName, "Last name", { min: 1, max: 60 });
+  return {
+    label: cleanText(args.label, 60) ?? `${firstName} ${lastName}`,
+    firstName,
+    middleName: cleanText(args.middleName, 60),
+    lastName,
+    dateOfBirth: args.dateOfBirth,
+    gender: cleanText(args.gender, 24),
+    nationality: cleanText(args.nationality, 80),
+    maritalStatus: cleanText(args.maritalStatus, 40),
+    occupation: cleanText(args.occupation, 80),
+    email: args.email ? normaliseEmail(args.email) : undefined,
+    phone: cleanText(args.phone, 24),
+    address: args.address,
+    passportNumber: cleanText(args.passportNumber, 15)?.toUpperCase(),
+    passportIssueDate: args.passportIssueDate,
+    passportExpiryDate: args.passportExpiryDate,
+    passportIssuingCountry: cleanText(args.passportIssuingCountry, 80),
+    passportIssuingAuthority: cleanText(args.passportIssuingAuthority, 80),
+  };
+}
+
+/** The traveller profiles saved for one of this agency's customers. */
+export const listCustomerTravellers = query({
+  args: { partnerCustomerId: v.id("partnerCustomers") },
+  handler: async (ctx, args) => {
+    const { partner } = await requirePartner(ctx);
+    await loadOwnCustomer(ctx, partner._id, args.partnerCustomerId);
+    const rows = await ctx.db
+      .query("travelers")
+      .withIndex("by_partnerCustomer", (q) =>
+        q.eq("partnerCustomerId", args.partnerCustomerId),
+      )
+      .order("desc")
+      .take(MAX_SAVED_TRAVELLERS);
+    // Defence in depth: the index is per customer, the partner id is checked again.
+    return rows.filter((r) => r.partnerId === partner._id);
+  },
+});
+
+export const upsertCustomerTraveller = mutation({
+  args: {
+    partnerCustomerId: v.id("partnerCustomers"),
+    travelerId: v.optional(v.id("travelers")),
+    ...travellerFields,
+  },
+  returns: v.object({ travelerId: v.id("travelers") }),
+  handler: async (ctx, args) => {
+    const { user, partner } = await requirePartner(ctx);
+    const customer = await loadOwnCustomer(ctx, partner._id, args.partnerCustomerId);
+    const { partnerCustomerId: _c, travelerId, ...input } = args;
+    void _c;
+    const data = travellerPayload(input);
+    const now = Date.now();
+
+    if (travelerId) {
+      const traveler = await ctx.db.get(travelerId);
+      if (
+        !traveler ||
+        traveler.partnerId !== partner._id ||
+        traveler.partnerCustomerId !== customer._id
+      ) {
+        authError("NOT_FOUND", "Saved traveller not found.");
+      }
+      const changed = changedFieldNames(
+        traveler as unknown as Record<string, unknown>,
+        data as unknown as Record<string, unknown>,
+      );
+      await ctx.db.patch(traveler._id, { ...data, updatedAt: now });
+      if (changed.length > 0) {
+        await recordAudit(ctx, {
+          actor: user,
+          action: AUDIT_ACTIONS.PARTNER_TRAVELLER_SAVED,
+          entityType: "partner",
+          entityId: partner._id,
+          summary: `${partner.agencyName} updated a saved traveller for ${customer.fullName} (${changed.join(", ")})`,
+          after: { partnerCustomerId: customer._id, travelerId, changedFields: changed },
+        });
+      }
+      return { travelerId: traveler._id };
+    }
+
+    const existing = await ctx.db
+      .query("travelers")
+      .withIndex("by_partnerCustomer", (q) => q.eq("partnerCustomerId", customer._id))
+      .take(MAX_SAVED_TRAVELLERS);
+    if (existing.length >= MAX_SAVED_TRAVELLERS) {
+      throw new ConvexError({
+        code: "TOO_MANY_TRAVELLERS",
+        message: `You can save up to ${MAX_SAVED_TRAVELLERS} traveller profiles per customer.`,
+      });
+    }
+
+    const id = await ctx.db.insert("travelers", {
+      userId: customer.userId,
+      partnerId: partner._id,
+      partnerCustomerId: customer._id,
+      ...data,
+      isSelf: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await recordAudit(ctx, {
+      actor: user,
+      action: AUDIT_ACTIONS.PARTNER_TRAVELLER_SAVED,
+      entityType: "partner",
+      entityId: partner._id,
+      summary: `${partner.agencyName} saved a traveller profile for ${customer.fullName}`,
+      after: { partnerCustomerId: customer._id, travelerId: id },
+    });
+    return { travelerId: id };
+  },
+});
+
+export const removeCustomerTraveller = mutation({
+  args: { partnerCustomerId: v.id("partnerCustomers"), travelerId: v.id("travelers") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const { user, partner } = await requirePartner(ctx);
+    const customer = await loadOwnCustomer(ctx, partner._id, args.partnerCustomerId);
+    const traveler = await ctx.db.get(args.travelerId);
+    if (
+      !traveler ||
+      traveler.partnerId !== partner._id ||
+      traveler.partnerCustomerId !== customer._id
+    ) {
+      authError("NOT_FOUND", "Saved traveller not found.");
+    }
+    // Applicants copied from this profile keep their data: snapshots, not links.
+    await ctx.db.delete(traveler._id);
+    await recordAudit(ctx, {
+      actor: user,
+      action: AUDIT_ACTIONS.PARTNER_TRAVELLER_REMOVED,
+      entityType: "partner",
+      entityId: partner._id,
+      summary: `${partner.agencyName} removed a saved traveller from ${customer.fullName}`,
+      after: { partnerCustomerId: customer._id, travelerId: traveler._id },
+    });
+    return null;
+  },
+});
+
+/**
+ * Turn saved profiles into the booking's travellers. Honors BOOKING_LOCKED and
+ * the 20-traveller cap; re-applying a profile refreshes rather than duplicates.
+ */
+export const applySavedTravellers = mutation({
+  args: {
+    applicationId: v.id("applications"),
+    travelerIds: v.array(v.id("travelers")),
+  },
+  returns: v.object({ applicantIds: v.array(v.id("applicants")) }),
+  handler: async (ctx, args) => {
+    const { user, partner } = await requirePartner(ctx);
+    const application = await loadOwnApplication(ctx, partner._id, args.applicationId);
+    assertPartnerCanEdit(application);
+    const customer = await customerForApplication(ctx, partner._id, application);
+
+    const applicantIds: Id<"applicants">[] = [];
+    for (const travelerId of args.travelerIds.slice(0, 20)) {
+      const traveler = await ctx.db.get(travelerId);
+      if (
+        !traveler ||
+        traveler.partnerId !== partner._id ||
+        traveler.partnerCustomerId !== customer._id
+      ) {
+        authError("NOT_FOUND", "Saved traveller not found.");
+      }
+      const { applicantId } = await applyTravelerToApplication(ctx, {
+        traveler,
+        application,
+      });
+      applicantIds.push(applicantId);
+    }
+
+    if (applicantIds.length > 0) {
+      await recordAudit(ctx, {
+        actor: user,
+        action: AUDIT_ACTIONS.PARTNER_TRAVELLER_SAVED,
+        entityType: "application",
+        entityId: application._id,
+        summary: `${partner.agencyName} applied ${applicantIds.length} saved traveller(s) to ${application.referenceId}`,
+        after: { applicantCount: applicantIds.length },
+      });
+    }
+    return { applicantIds };
+  },
+});
+
+/** The reverse: keep an edited booking traveller on the customer's profile. */
+export const saveApplicantToCustomerProfile = mutation({
+  args: { applicationId: v.id("applications"), applicantId: v.id("applicants") },
+  returns: v.object({ travelerId: v.id("travelers"), created: v.boolean() }),
+  handler: async (ctx, args) => {
+    const { user, partner } = await requirePartner(ctx);
+    const application = await loadOwnApplication(ctx, partner._id, args.applicationId);
+    const customer = await customerForApplication(ctx, partner._id, application);
+
+    const applicant = await ctx.db.get(args.applicantId);
+    if (!applicant || applicant.applicationId !== application._id) {
+      authError("NOT_FOUND", "That traveller is not on this booking.");
+    }
+
+    const saved = await ctx.db
+      .query("travelers")
+      .withIndex("by_partnerCustomer", (q) => q.eq("partnerCustomerId", customer._id))
+      .take(MAX_SAVED_TRAVELLERS);
+
+    const match =
+      saved.find((t) => t._id === applicant.travelerId) ??
+      (applicant.passportNumber
+        ? saved.find(
+            (t) =>
+              t.passportNumber?.toUpperCase() ===
+              applicant.passportNumber?.toUpperCase(),
+          )
+        : undefined);
+
+    const data = travellerPayload({
+      firstName: applicant.firstName,
+      middleName: applicant.middleName,
+      lastName: applicant.lastName,
+      dateOfBirth: applicant.dateOfBirth,
+      gender: applicant.gender,
+      nationality: applicant.nationality,
+      maritalStatus: applicant.maritalStatus,
+      occupation: applicant.occupation,
+      email: applicant.email,
+      phone: applicant.phone,
+      address: applicant.address,
+      passportNumber: applicant.passportNumber,
+      passportIssueDate: applicant.passportIssueDate,
+      passportExpiryDate: applicant.passportExpiryDate,
+      passportIssuingCountry: applicant.passportIssuingCountry,
+      passportIssuingAuthority: applicant.passportIssuingAuthority,
+    });
+    const now = Date.now();
+
+    let travelerId: Id<"travelers">;
+    let created = false;
+    if (match) {
+      travelerId = match._id;
+      await ctx.db.patch(match._id, { ...data, label: match.label, updatedAt: now });
+    } else {
+      if (saved.length >= MAX_SAVED_TRAVELLERS) {
+        throw new ConvexError({
+          code: "TOO_MANY_TRAVELLERS",
+          message: `You can save up to ${MAX_SAVED_TRAVELLERS} traveller profiles per customer.`,
+        });
+      }
+      travelerId = await ctx.db.insert("travelers", {
+        userId: customer.userId,
+        partnerId: partner._id,
+        partnerCustomerId: customer._id,
+        ...data,
+        isSelf: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+      created = true;
+    }
+    if (applicant.travelerId !== travelerId && !isBookingLocked(application)) {
+      await ctx.db.patch(applicant._id, { travelerId });
+    }
+
+    await recordAudit(ctx, {
+      actor: user,
+      action: AUDIT_ACTIONS.PARTNER_TRAVELLER_SAVED,
+      entityType: "partner",
+      entityId: partner._id,
+      summary: `${partner.agencyName} saved a traveller from ${application.referenceId} to ${customer.fullName}'s profile`,
+      after: { partnerCustomerId: customer._id, travelerId, created },
+    });
+    return { travelerId, created };
+  },
+});
+
+/**
+ * Document metadata across one customer's bookings. No URLs: opening a file
+ * goes through `documents.getSignedUrl` (access-checked), not here.
+ */
+export const listCustomerDocuments = query({
+  args: { partnerCustomerId: v.id("partnerCustomers") },
+  handler: async (ctx, args) => {
+    const { partner } = await requirePartner(ctx);
+    const customer = await loadOwnCustomer(ctx, partner._id, args.partnerCustomerId);
+
+    const bookings = (
+      await ctx.db
+        .query("applications")
+        .withIndex("by_partner_createdAt", (q) => q.eq("partnerId", partner._id))
+        .order("desc")
+        .take(300)
+    )
+      .filter((b) => b.userId === customer.userId && b.status !== "cancelled")
+      .slice(0, 20);
+
+    const out: {
+      _id: Id<"documents">;
+      applicationId: Id<"applications">;
+      referenceId: string;
+      label: string;
+      fileName: string;
+      status: string;
+      createdAt: number;
+    }[] = [];
+    for (const booking of bookings) {
+      const documents = await ctx.db
+        .query("documents")
+        .withIndex("by_application_current", (q) =>
+          q.eq("applicationId", booking._id).eq("isCurrent", true),
+        )
+        .take(60);
+      for (const d of documents) {
+        out.push({
+          _id: d._id,
+          applicationId: booking._id,
+          referenceId: booking.referenceId,
+          label: d.label,
+          fileName: d.fileName,
+          status: d.status,
+          createdAt: d._creationTime,
+        });
+      }
+    }
+    return out;
   },
 });

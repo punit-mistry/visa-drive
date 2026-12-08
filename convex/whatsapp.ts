@@ -6,16 +6,21 @@ import { recordAudit } from "./lib/audit";
 import { createEnquiryCore } from "./lib/enquiryCore";
 import { appendMessage } from "./lib/messaging";
 import { readSetting } from "./lib/settings";
+import {
+  bumpOpenTicketsOnInbound,
+  createTicketCore,
+  findVerifiedApplication,
+} from "./lib/ticketCore";
 import { queueOutbound, type QueuedMessage } from "./lib/whatsappOutbound";
 import { NOTIFICATION_TYPES } from "../lib/constants/notifications";
 import { PERMISSIONS } from "../lib/constants/roles";
 import { SITE } from "../lib/constants/site";
 import { APPLICATION_STATUS_CONFIG } from "../lib/constants/statuses";
+import { TICKET_CATEGORIES } from "../lib/constants/tickets";
 import { categoryOptions, DURATION_OPTIONS } from "../lib/whatsapp/catalogue";
 import { textMessage } from "../lib/whatsapp/builders";
 import type { OutboundPayload } from "../lib/whatsapp/client";
 import { isOptInText, isOptOutText, step } from "../lib/whatsapp/engine";
-import { normaliseWhatsAppNumber } from "../lib/whatsapp/client";
 import { readWhatsAppEnv } from "../lib/whatsapp/policy";
 import type {
   BotData,
@@ -23,6 +28,7 @@ import type {
   EnquiryData,
   InboundMessage,
   StepId,
+  TicketData,
 } from "../lib/whatsapp/types";
 
 /* ============================================================================
@@ -69,6 +75,8 @@ const RATE_LIMIT_MESSAGES = 30;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 /** Bot-created enquiries per contact per hour. */
 const MAX_BOT_ENQUIRIES_PER_HOUR = 5;
+/** Bot-created support tickets per contact per hour. */
+const MAX_BOT_TICKETS_PER_HOUR = 5;
 
 const BOT_NAME = "VisaDrive Assistant";
 
@@ -255,16 +263,11 @@ const GENERIC_STATUS_REPLY = `I couldn't find a matching booking for this phone 
  * documents or amounts.
  */
 async function statusReply(ctx: MutationCtx, reference: string, waId: string): Promise<string> {
-  const application = await ctx.db
-    .query("applications")
-    .withIndex("by_referenceId", (q) => q.eq("referenceId", reference))
-    .first();
   // Exact match on the full normalised number (country code included): the
   // same last ten digits under another country code is a different person.
-  const stored = normaliseWhatsAppNumber(application?.customerPhone);
-  if (!application || application.isDraft || !stored || stored !== waId) {
-    return GENERIC_STATUS_REPLY;
-  }
+  // The rule is shared with ticket creation (convex/lib/ticketCore.ts).
+  const application = await findVerifiedApplication(ctx, reference, waId);
+  if (!application) return GENERIC_STATUS_REPLY;
   const label = APPLICATION_STATUS_CONFIG[application.status].customerLabel;
   return `Your booking ${application.referenceId} is currently: ${label}. For anything more, sign in to the portal at ${SITE.url} or reply "agent".`;
 }
@@ -365,6 +368,69 @@ async function createBotEnquiry(
   return referenceId;
 }
 
+
+/**
+ * Create the support ticket for a confirmed bot flow. Returns the TKT reference,
+ * or null when the contact has hit the hourly cap.
+ *
+ * A booking reference typed in chat is UNVERIFIED. The ticket is linked to the
+ * booking (and its customer / partner) only when `findVerifiedApplication`
+ * agrees the booking belongs to this phone number. Otherwise nothing is linked
+ * and a staff-only note says so; the customer is never told whether the
+ * reference exists.
+ */
+async function createBotTicket(
+  ctx: MutationCtx,
+  contact: Doc<"whatsappContacts">,
+  conversation: Doc<"conversations">,
+  data: TicketData,
+  now: number,
+): Promise<string | null> {
+  const recent = await ctx.db
+    .query("supportTickets")
+    .withIndex("by_whatsappContactId", (q) => q.eq("whatsappContactId", contact._id))
+    .order("desc")
+    .take(MAX_BOT_TICKETS_PER_HOUR + 1);
+  if (recent.filter((t) => now - t.createdAt < 60 * 60 * 1000).length >= MAX_BOT_TICKETS_PER_HOUR) {
+    return null;
+  }
+
+  const reference = /^VD-\d{4}-\d{4,5}$/.test(data.bookingReference ?? "") ? data.bookingReference : undefined;
+  const application = reference ? await findVerifiedApplication(ctx, reference, contact.waId) : null;
+  const category = TICKET_CATEGORIES.some((c) => c.id === data.category) ? data.category : "other";
+
+  const { referenceId } = await createTicketCore(ctx, {
+    customerType: data.customerType === "b2b" ? "b2b" : "b2c",
+    category,
+    description: data.description,
+    bookingReference: reference,
+    applicationId: application?._id,
+    userId: application?.userId,
+    partnerId: application?.partnerId,
+    whatsappContactId: contact._id,
+    conversationId: conversation._id,
+    identityVerified: application !== null,
+    source: "whatsapp",
+    isDemo: contact.isDemo,
+    actor: null,
+    now,
+  });
+
+  if (reference && !application) {
+    // Direct insert, as in createBotEnquiry: `appendMessage` would put this in
+    // the customer-visible preview.
+    await ctx.db.insert("messages", {
+      conversationId: conversation._id,
+      authorName: BOT_NAME,
+      authorRole: "system",
+      body: `Staff note: ticket ${referenceId} quotes booking reference ${reference}, which could not be verified against this phone number. It has not been linked. Confirm identity before sharing any booking details.`,
+      attachments: [],
+      isInternal: true,
+      createdAt: now,
+    });
+  }
+  return referenceId;
+}
 
 /** Short error class name only: never a message, which could echo user text. */
 function errorName(error: unknown): string {
@@ -513,6 +579,9 @@ export const processMessage = internalMutation({
         direction: "inbound",
         messageType: args.message.type === "unsupported" ? args.message.mediaType : args.message.type,
       });
+      // Only for a genuinely new inbound row, so a stale-event retry cannot
+      // log the same customer message twice on the ticket timeline.
+      await bumpOpenTicketsOnInbound(ctx, contact._id, displayName, now);
     }
 
     /* ---- STOP / START: honoured whatever the bot is doing ------------- */
@@ -798,6 +867,16 @@ export const applyBotStep = internalMutation({
             : "We have already received several enquiries from this number. Our team will be in touch.";
           // Directly after the engine's "enquiry sent" message.
           outbound.splice(1, 0, { payload: textMessage(text) });
+          break;
+        }
+        case "create_ticket": {
+          const reference = await createBotTicket(ctx, contact, conversation, effect.data, now);
+          const text = reference
+            ? `Your ticket ${reference} has been created. Our team will reply here.`
+            : "We have already received several tickets from this number. Our team will be in touch.";
+          // Before the menu the engine re-shows (always the last reply), after
+          // the engine's "creating your ticket" line.
+          outbound.splice(Math.max(0, outbound.length - 1), 0, { payload: textMessage(text) });
           break;
         }
       }

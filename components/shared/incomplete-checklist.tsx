@@ -3,7 +3,11 @@
 import { AlertCircle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import type { IncompleteApplication } from "@/lib/helpers/error-messages";
+import {
+  isCredentialProblem,
+  isPreferredDateProblem,
+  type IncompleteApplication,
+} from "@/lib/helpers/error-messages";
 
 /**
  * "Here is exactly what is still missing", shown after a submit is refused as
@@ -14,11 +18,18 @@ import type { IncompleteApplication } from "@/lib/helpers/error-messages";
 export function IncompleteChecklist({
   info,
   onFix,
+  onFixDates,
+  onFixCredentials,
   className,
 }: {
   info: IncompleteApplication;
   /** Jump to the step that holds the travellers or the documents. */
   onFix?: (target: "travellers" | "documents") => void;
+  /** Jump to the step where appointment dates are chosen. Opt-in: the button
+   *  only appears when a surface passes this. */
+  onFixDates?: () => void;
+  /** Jump to where the appointment portal login is saved (partner wizard). */
+  onFixCredentials?: () => void;
   className?: string;
 }) {
   const hasTravellers = info.travellers.some((t) => t.missing.length > 0);
@@ -41,7 +52,31 @@ export function IncompleteChecklist({
           {info.problems.length > 0 && (
             <ul className="list-inside list-disc space-y-1 text-muted-foreground">
               {info.problems.map((problem) => (
-                <li key={problem}>{problem}</li>
+                <li key={problem}>
+                  {problem}
+                  {onFixDates && isPreferredDateProblem(problem) && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="ml-2 align-middle"
+                      onClick={onFixDates}
+                    >
+                      Choose dates
+                    </Button>
+                  )}
+                  {onFixCredentials && isCredentialProblem(problem) && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="ml-2 align-middle"
+                      onClick={onFixCredentials}
+                    >
+                      Add login
+                    </Button>
+                  )}
+                </li>
               ))}
             </ul>
           )}

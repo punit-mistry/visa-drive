@@ -2,7 +2,7 @@
 
 import { useCallback, useState } from "react";
 import Link from "next/link";
-import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery } from "convex/react";
 import {
   Archive,
   ArchiveRestore,
@@ -17,7 +17,7 @@ import {
 import { toast } from "sonner";
 
 import { api } from "@/convex/_generated/api";
-import type { Doc, Id } from "@/convex/_generated/dataModel";
+import type { Doc } from "@/convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -33,15 +33,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldGrid } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
 import { PhoneField } from "@/components/shared/phone-field";
-import { ApplicationStatusBadge } from "@/components/shared/status-badge";
 import { EmptyState, ListSkeleton } from "@/components/shared/states";
 import { CursorPagination } from "@/components/tables/data-table";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useValidation, zodMessage, type FieldErrors } from "@/hooks/use-validation";
 import { emailField, phoneField } from "@/lib/validators/forms";
 import { formatDate, formatPhone, formatRelative } from "@/lib/helpers/format";
-import { formatMoney } from "@/lib/helpers/pricing";
-import type { ApplicationStatus } from "@/lib/constants/statuses";
 import { friendlyError } from "@/lib/helpers/error-messages";
 
 type PartnerCustomer = Doc<"partnerCustomers">;
@@ -58,7 +55,6 @@ export default function PartnerCustomersPage() {
   const [search, setSearch] = useState("");
   const [includeArchived, setIncludeArchived] = useState(false);
   const [editing, setEditing] = useState<PartnerCustomer | "new" | null>(null);
-  const [detailId, setDetailId] = useState<Id<"partnerCustomers"> | null>(null);
   const debouncedSearch = useDebounce(search);
 
   const { results, status, loadMore } = usePaginatedQuery(
@@ -172,12 +168,10 @@ export default function PartnerCustomersPage() {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setDetailId(customer._id)}
-                    >
-                      History
+                    <Button asChild variant="ghost" size="sm">
+                      <Link href={`/partner/customers/${customer._id}`}>
+                        Open
+                      </Link>
                     </Button>
                     <Button
                       variant="ghost"
@@ -215,10 +209,6 @@ export default function PartnerCustomersPage() {
       <CustomerDialog
         customer={editing}
         onOpenChange={(open) => !open && setEditing(null)}
-      />
-      <CustomerHistoryDialog
-        partnerCustomerId={detailId}
-        onOpenChange={(open) => !open && setDetailId(null)}
       />
     </div>
   );
@@ -278,6 +268,7 @@ function CustomerDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const upsert = useMutation(api.partnerBookings.upsertCustomer);
+  const update = useMutation(api.partnerBookings.updateCustomerProfile);
   const isNew = customer === "new";
   const existing = isNew ? null : customer;
 
@@ -321,14 +312,18 @@ function CustomerDialog({
 
     setBusy(true);
     try {
-      await upsert({
-        partnerCustomerId: existing?._id,
+      const payload = {
         fullName: fullName.trim(),
         email: email.trim().toLowerCase(),
         phone: phone.trim() || undefined,
         reference: reference.trim() || undefined,
         notes: notes.trim() || undefined,
-      });
+      };
+      if (existing) {
+        await update({ partnerCustomerId: existing._id, ...payload });
+      } else {
+        await upsert(payload);
+      }
       toast.success(isNew ? `${fullName.trim()} added.` : "Customer updated.");
       onOpenChange(false);
     } catch (error) {
@@ -427,105 +422,6 @@ function CustomerDialog({
             {isNew ? "Add customer" : "Save changes"}
           </Button>
         </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function CustomerHistoryDialog({
-  partnerCustomerId,
-  onOpenChange,
-}: {
-  partnerCustomerId: Id<"partnerCustomers"> | null;
-  onOpenChange: (open: boolean) => void;
-}) {
-  const detail = useQuery(
-    api.partnerBookings.myCustomer,
-    partnerCustomerId ? { partnerCustomerId } : "skip",
-  );
-
-  return (
-    <Dialog open={partnerCustomerId !== null} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{detail?.customer.fullName ?? "Customer"}</DialogTitle>
-          <DialogDescription>
-            {detail
-              ? `${detail.customer.email} · ${detail.bookings.length} booking${
-                  detail.bookings.length === 1 ? "" : "s"
-                } with your agency`
-              : "Loading their booking history…"}
-          </DialogDescription>
-        </DialogHeader>
-
-        {detail === undefined ? (
-          <ListSkeleton rows={3} />
-        ) : !detail ? (
-          <EmptyState
-            compact
-            icon={Users}
-            title="Customer not found"
-            description="They may have been removed from your book."
-          />
-        ) : detail.bookings.length === 0 ? (
-          <EmptyState
-            compact
-            icon={Users}
-            title="No bookings yet"
-            description="Nothing has been booked for this customer."
-            action={
-              <Button asChild size="sm">
-                <Link href={`/partner/bookings/new?customer=${detail.customer._id}`}>
-                  Create a booking
-                </Link>
-              </Button>
-            }
-          />
-        ) : (
-          <ul className="divide-y divide-border">
-            {detail.bookings.map((booking) => (
-              <li key={booking._id} className="flex flex-wrap items-center gap-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <p className="font-mono text-xs text-muted-foreground">
-                    {booking.referenceId}
-                  </p>
-                  <p className="truncate text-sm">
-                    {booking.visaProductName} · {booking.destinationName}
-                  </p>
-                </div>
-                {booking.isDraft ? (
-                  <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                    Draft
-                  </span>
-                ) : (
-                  <ApplicationStatusBadge
-                    status={booking.status as ApplicationStatus}
-                    size="sm"
-                  />
-                )}
-                <div className="shrink-0 text-right">
-                  <p className="text-sm tabular-nums">
-                    {formatMoney(booking.total, booking.currency)}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {formatDate(booking.submittedAt ?? booking.createdAt)}
-                  </p>
-                </div>
-                <Button asChild size="sm" variant="ghost">
-                  <Link
-                    href={
-                      booking.isDraft
-                        ? `/partner/bookings/new?draft=${booking._id}`
-                        : `/partner/bookings/${booking._id}`
-                    }
-                  >
-                    Open
-                  </Link>
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
       </DialogContent>
     </Dialog>
   );

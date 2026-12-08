@@ -51,7 +51,7 @@ export default function HowItWorksPage() {
               className="h-12 px-7 text-[15px] font-semibold"
             >
               <Link href="/destinations">
-                Start your application
+                Start your booking
                 <ArrowRight className="size-4" aria-hidden />
               </Link>
             </Button>

@@ -29,7 +29,10 @@ export default async function SignInPage({
       <div className="mb-7">
         <h1 className="text-2xl font-semibold tracking-tight">Welcome back</h1>
         <p className="mt-1.5 text-sm text-muted-foreground">
-          Sign in to track your applications and talk to your visa team.
+          Sign in to track your bookings and talk to your visa team.
+        </p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Partners: sign in with the Login ID and password VisaDrive gave you.
         </p>
       </div>
 

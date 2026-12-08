@@ -67,7 +67,7 @@ export default function NotificationsPage() {
         <EmptyState
           icon={Bell}
           title="You're all caught up"
-          description="Notifications about your applications and payments will appear here."
+          description="Notifications about your bookings and payments will appear here."
         />
       ) : (
         <Card>

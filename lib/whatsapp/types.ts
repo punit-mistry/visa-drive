@@ -5,6 +5,8 @@
  * (added in a later slice) persists state and executes `Effect`s.
  * ========================================================================== */
 
+import type { TicketCustomerType } from "../constants/tickets";
+
 export type Language = "en";
 
 /** A destination step is paged: page 1 is `destination_p1`, and so on. */
@@ -24,6 +26,14 @@ export type StepId =
   | "confirm"
   | "edit_choice"
   | "status_reference"
+  | "menu_b2c"
+  | "menu_b2b"
+  | "ticket_customer_type"
+  | "ticket_booking_ref"
+  | "ticket_category"
+  | "ticket_description"
+  | "ticket_confirm"
+  | "ticket_edit_choice"
   | "handoff";
 
 /** Fields collected by the bot. Mirrors `whatsappContacts.botData`. */
@@ -37,6 +47,24 @@ export interface BotData {
   travellers?: number;
   fullName?: string;
   email?: string;
+  /** In-progress support ticket. */
+  ticketCustomerType?: TicketCustomerType;
+  /** True when a sub-menu already told us the type, so the question is skipped. */
+  ticketTypePreset?: boolean;
+  /** "" means the customer skipped the booking reference. */
+  ticketBookingReference?: string;
+  /** A `TicketCategoryId`. */
+  ticketCategory?: string;
+  ticketDescription?: string;
+}
+
+/** What a support ticket is created from. */
+export interface TicketData {
+  customerType: TicketCustomerType;
+  bookingReference?: string;
+  /** A `TicketCategoryId`. */
+  category: string;
+  description: string;
 }
 
 /** BotData with every field present — what an enquiry is created from. */
@@ -76,6 +104,7 @@ export type OutboundMessage =
 
 export type Effect =
   | { type: "create_enquiry"; data: EnquiryData }
+  | { type: "create_ticket"; data: TicketData }
   | { type: "handoff" }
   | { type: "opt_out" }
   | { type: "opt_in" }

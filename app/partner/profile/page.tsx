@@ -42,9 +42,6 @@ export default function PartnerProfilePage() {
       ? {
           agencyName: partner.agencyName,
           businessType: partner.businessType as PartnerBusinessType,
-          gstNumber: partner.gstNumber ?? "",
-          panNumber: partner.panNumber ?? "",
-          website: partner.website ?? "",
           addressLine1: partner.addressLine1,
           addressLine2: partner.addressLine2 ?? "",
           city: partner.city,

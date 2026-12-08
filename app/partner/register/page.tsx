@@ -44,9 +44,6 @@ export default function PartnerRegisterPage() {
       ? {
           agencyName: partner.agencyName,
           businessType: partner.businessType as PartnerBusinessType,
-          gstNumber: partner.gstNumber ?? "",
-          panNumber: partner.panNumber ?? "",
-          website: partner.website ?? "",
           addressLine1: partner.addressLine1,
           addressLine2: partner.addressLine2 ?? "",
           city: partner.city,
@@ -201,8 +198,8 @@ export default function PartnerRegisterPage() {
       {alreadyRegistered && (
         <section>
           <SectionHeader
-            title="Verification documents"
-            description="Business registration is required; the rest speed up our checks."
+            title="Business documents (optional)"
+            description="Optional — adding them speeds up approval."
           />
           <PartnerDocumentUploader />
         </section>

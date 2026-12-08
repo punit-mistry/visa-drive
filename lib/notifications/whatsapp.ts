@@ -458,6 +458,93 @@ export function partnerBookingCompletedMessage(data: WhatsAppData): string {
   ]);
 }
 
+/* ------------------------------ appointments ------------------------------ */
+// Date and reference only. A portal login never goes into a WhatsApp message.
+
+function appointmentDateText(data: WhatsAppData): string | null {
+  if (typeof data.appointmentDate !== "number") return null;
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: SITE.defaultTimezone,
+  }).format(new Date(data.appointmentDate));
+}
+
+export function appointmentConfirmedMessage(data: WhatsAppData): string {
+  const date = appointmentDateText(data);
+  return compose([
+    `Hi ${firstName(data.customerName ?? data.recipientName)}, your visa appointment is *confirmed*${
+      date ? ` for *${date}*` : ""
+    }.`,
+    refSuffix(data),
+    "",
+    `Details: ${link(data, "/dashboard/applications")}`,
+    "",
+    SIGNATURE,
+  ]);
+}
+
+export function appointmentRescheduledMessage(data: WhatsAppData): string {
+  const date = appointmentDateText(data);
+  return compose([
+    `Hi ${firstName(data.customerName ?? data.recipientName)}, your visa appointment has been *moved*${
+      date ? ` to *${date}*` : ""
+    }.`,
+    refSuffix(data),
+    ...line(data.reason ? `Reason: ${data.reason}` : null),
+    "",
+    `Details: ${link(data, "/dashboard/applications")}`,
+    "",
+    SIGNATURE,
+  ]);
+}
+
+export function appointmentCancelledMessage(data: WhatsAppData): string {
+  return compose([
+    `Hi ${firstName(data.customerName ?? data.recipientName)}, your visa appointment has been *cancelled*.`,
+    refSuffix(data),
+    "",
+    `Our team will be in touch. Details: ${link(data, "/dashboard/applications")}`,
+    "",
+    SIGNATURE,
+  ]);
+}
+
+export function partnerAppointmentMessage(
+  kind: "confirmed" | "rescheduled",
+): (data: WhatsAppData) => string {
+  return (data) => {
+    const date = appointmentDateText(data);
+    return compose([
+      `A visa appointment for one of your bookings is *${kind}*${
+        date ? ` — *${date}*` : ""
+      }.`,
+      travellerSuffix(data),
+      refSuffix(data),
+      "",
+      `Details: ${partnerLink(data, "/partner/bookings")}`,
+      "",
+      SIGNATURE,
+    ]);
+  };
+}
+
+export function partnerPaymentRequestedMessage(data: WhatsAppData): string {
+  const amount = money(data.amount, data.currency, data.amountFormatted);
+  return compose([
+    `The appointment is confirmed for one of your bookings, so payment${
+      amount ? ` of *${amount}*` : ""
+    } is now due.`,
+    travellerSuffix(data),
+    refSuffix(data),
+    "",
+    `Pay or share the link: ${partnerLink(data, "/partner/bookings")}`,
+    "",
+    SIGNATURE,
+  ]);
+}
+
 /**
  * Fallback: render the notification's own title and body. Used for any type
  * without a bespoke builder, so a new notification type still sends something
@@ -498,6 +585,13 @@ export const WHATSAPP_BUILDERS: Record<string, (data: WhatsAppData) => string> =
   "partner.documents_requested": partnerDocumentsRequestedMessage,
   "partner.booking_status_changed": partnerBookingStatusChangedMessage,
   "partner.booking_completed": partnerBookingCompletedMessage,
+
+  "appointment.confirmed": appointmentConfirmedMessage,
+  "appointment.rescheduled": appointmentRescheduledMessage,
+  "appointment.cancelled": appointmentCancelledMessage,
+  "partner.appointment_confirmed": partnerAppointmentMessage("confirmed"),
+  "partner.appointment_rescheduled": partnerAppointmentMessage("rescheduled"),
+  "partner.payment_requested": partnerPaymentRequestedMessage,
 };
 
 /**
@@ -522,6 +616,12 @@ export const WHATSAPP_TEMPLATE_HINTS: Record<string, string> = {
   "partner.documents_requested": "visadrive_partner_documents_requested",
   "partner.booking_status_changed": "visadrive_partner_status_update",
   "partner.booking_completed": "visadrive_partner_booking_complete",
+
+  "appointment.confirmed": "visadrive_appointment_confirmed",
+  "appointment.rescheduled": "visadrive_appointment_rescheduled",
+  "partner.appointment_confirmed": "visadrive_partner_appointment_confirmed",
+  "partner.appointment_rescheduled": "visadrive_partner_appointment_rescheduled",
+  "partner.payment_requested": "visadrive_partner_payment_due",
 };
 
 /**

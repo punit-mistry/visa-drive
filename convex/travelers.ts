@@ -3,7 +3,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { mutation, query } from "./_generated/server";
 import { authError, requireUser } from "./lib/auth";
-import { recountApplicationDocuments } from "./documents";
+import { applyTravelerToApplication } from "./lib/travellers";
 import { APPLICATION_STATUS_CONFIG } from "../lib/constants/statuses";
 import type { ApplicationStatus } from "../lib/constants/statuses";
 
@@ -42,28 +42,18 @@ const travelerDataValidator = v.object({
   isSelf: v.optional(v.boolean()),
 });
 
-const GENDERS = ["male", "female", "other", "prefer_not_to_say"] as const;
-
-/** `travelers.gender` is free text; `applicants.gender` is a closed union. */
-function narrowGender(
-  gender: string | undefined,
-): (typeof GENDERS)[number] | undefined {
-  if (!gender) return undefined;
-  const normalised = gender.trim().toLowerCase().replace(/\s+/g, "_");
-  return (GENDERS as readonly string[]).includes(normalised)
-    ? (normalised as (typeof GENDERS)[number])
-    : undefined;
-}
-
 export const listMine = query({
   args: {},
   handler: async (ctx) => {
     const user = await requireUser(ctx);
-    return await ctx.db
+    // Profiles a partner saved for this person live in the partner's book,
+    // not the customer's own.
+    const rows = await ctx.db
       .query("travelers")
       .withIndex("by_userId", (q) => q.eq("userId", user._id))
       .order("desc")
-      .take(50);
+      .take(100);
+    return rows.filter((r) => !r.partnerId).slice(0, 50);
   },
 });
 
@@ -85,14 +75,16 @@ export const upsert = mutation({
       });
     }
 
-    const existing = await ctx.db
-      .query("travelers")
-      .withIndex("by_userId", (q) => q.eq("userId", user._id))
-      .collect();
+    const existing = (
+      await ctx.db
+        .query("travelers")
+        .withIndex("by_userId", (q) => q.eq("userId", user._id))
+        .collect()
+    ).filter((r) => !r.partnerId);
 
     if (args.travelerId) {
       const traveler = await ctx.db.get(args.travelerId);
-      if (!traveler || traveler.userId !== user._id) {
+      if (!traveler || traveler.userId !== user._id || traveler.partnerId) {
         authError("NOT_FOUND", "Saved traveller not found.");
       }
 
@@ -145,7 +137,7 @@ export const remove = mutation({
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
     const traveler = await ctx.db.get(args.travelerId);
-    if (!traveler || traveler.userId !== user._id) {
+    if (!traveler || traveler.userId !== user._id || traveler.partnerId) {
       authError("NOT_FOUND", "Saved traveller not found.");
     }
 
@@ -173,7 +165,7 @@ export const applyToApplication = mutation({
     const user = await requireUser(ctx);
 
     const traveler = await ctx.db.get(args.travelerId);
-    if (!traveler || traveler.userId !== user._id) {
+    if (!traveler || traveler.userId !== user._id || traveler.partnerId) {
       authError("NOT_FOUND", "Saved traveller not found.");
     }
 
@@ -192,74 +184,11 @@ export const applyToApplication = mutation({
       });
     }
 
-    const now = Date.now();
-    const fields = {
-      travelerId: traveler._id,
-      firstName: traveler.firstName,
-      middleName: traveler.middleName,
-      lastName: traveler.lastName,
-      dateOfBirth: traveler.dateOfBirth,
-      gender: narrowGender(traveler.gender),
-      nationality: traveler.nationality,
-      email: traveler.email,
-      phone: traveler.phone,
-      address: traveler.address,
-      passportNumber: traveler.passportNumber,
-      passportIssueDate: traveler.passportIssueDate,
-      passportExpiryDate: traveler.passportExpiryDate,
-      passportIssuingCountry: traveler.passportIssuingCountry,
-      updatedAt: now,
-    };
-
-    if (args.applicantId) {
-      const applicant = await ctx.db.get(args.applicantId);
-      if (!applicant || applicant.applicationId !== args.applicationId) {
-        authError("NOT_FOUND", "That traveller is not on this application.");
-      }
-      await ctx.db.patch(applicant._id, fields);
-      return { applicantId: applicant._id };
-    }
-
-    const siblings = await ctx.db
-      .query("applicants")
-      .withIndex("by_application_order", (q) =>
-        q.eq("applicationId", args.applicationId),
-      )
-      .collect();
-
-    // Re-applying the same saved profile should update, not duplicate.
-    const alreadyThere = siblings.find((s) => s.travelerId === traveler._id);
-    if (alreadyThere) {
-      await ctx.db.patch(alreadyThere._id, fields);
-      return { applicantId: alreadyThere._id };
-    }
-
-    if (siblings.length >= 20) {
-      throw new ConvexError({
-        code: "TOO_MANY_TRAVELLERS",
-        message: "An application can hold at most 20 travellers.",
-      });
-    }
-
-    const applicantId = await ctx.db.insert("applicants", {
-      applicationId: args.applicationId,
-      userId: application.userId,
-      isPrimary: args.isPrimary === true || siblings.length === 0,
-      orderIndex:
-        siblings.reduce((max, s) => Math.max(max, s.orderIndex), -1) + 1,
-      ...fields,
-      createdAt: now,
+    return await applyTravelerToApplication(ctx, {
+      traveler,
+      application,
+      applicantId: args.applicantId,
+      isPrimary: args.isPrimary,
     });
-
-    if (args.isPrimary === true) {
-      for (const sibling of siblings) {
-        if (sibling.isPrimary) await ctx.db.patch(sibling._id, { isPrimary: false });
-      }
-    }
-
-    await ctx.db.patch(args.applicationId, { updatedAt: now });
-    await recountApplicationDocuments(ctx, args.applicationId);
-
-    return { applicantId };
   },
 });

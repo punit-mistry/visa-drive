@@ -197,9 +197,9 @@ export default async function ServicePage({
 
       <FinalCta
         title="Ready to plan your next journey?"
-        description="Start your application online, or tell us about your case and we will come back to you."
+        description="Start your booking online, or tell us about your case and we will come back to you."
         primaryHref="/destinations"
-        primaryLabel="Start your application"
+        primaryLabel="Start your booking"
         secondaryHref={`/contact?service=${encodeURIComponent(service.name)}`}
         secondaryLabel="Talk to an expert"
       />

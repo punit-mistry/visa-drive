@@ -8,7 +8,7 @@ import { api } from "@/convex/_generated/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { PageHeader } from "@/components/shared/page-header";
-import { ApplicationStatusBadge, PaymentStatusBadge } from "@/components/shared/status-badge";
+import { AppointmentStatusBadge, ApplicationStatusBadge, PaymentStatusBadge } from "@/components/shared/status-badge";
 import { EmptyState, ListSkeleton } from "@/components/shared/states";
 import { CursorPagination } from "@/components/tables/data-table";
 import { formatDate } from "@/lib/helpers/format";
@@ -24,8 +24,8 @@ export default function ApplicationsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Applications"
-        description="Every draft and submitted visa application on your account."
+        title="Bookings"
+        description="Every draft and submitted visa appointment booking on your account."
       />
 
       {status === "LoadingFirstPage" ? (
@@ -33,8 +33,8 @@ export default function ApplicationsPage() {
       ) : results.length === 0 ? (
         <EmptyState
           icon={FileText}
-          title="No applications yet"
-          description="Start a visa application and it will appear here. You can save a draft and come back at any time."
+          title="No bookings yet"
+          description="Start a booking and it will appear here. You can save a draft and come back at any time."
           action={
             <Button asChild>
               <Link href="/apply">Browse visa services</Link>
@@ -70,6 +70,17 @@ export default function ApplicationsPage() {
                     {app.travellerCount}{" "}
                     {app.travellerCount === 1 ? "traveller" : "travellers"}
                   </p>
+                  {app.appointment && (
+                    <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <AppointmentStatusBadge status={app.appointment.status} size="sm" />
+                      {app.appointment.status === "confirmed" &&
+                      app.appointment.confirmedDate != null
+                        ? `Appointment on ${formatDate(app.appointment.confirmedDate)}`
+                        : app.appointment.status === "awaiting_confirmation"
+                          ? `${app.appointment.preferredCount} preferred ${app.appointment.preferredCount === 1 ? "date" : "dates"} sent`
+                          : null}
+                    </p>
+                  )}
                   <p className="text-xs text-muted-foreground">
                     Updated {formatDate(app.updatedAt)}
                   </p>
@@ -80,6 +91,11 @@ export default function ApplicationsPage() {
                     {formatMoney(app.pricing.total, app.pricing.currency)}
                   </p>
                   <PaymentStatusBadge status={app.paymentStatus} />
+                  {app.paymentAvailable && (
+                    <Button asChild size="sm">
+                      <Link href={`/checkout/${app._id}`}>Pay now</Link>
+                    </Button>
+                  )}
                   <Button asChild variant="outline" size="sm">
                     <Link
                       href={
@@ -101,7 +117,7 @@ export default function ApplicationsPage() {
               loadedCount={results.length}
               status={status}
               onLoadMore={loadMore}
-              label="applications"
+              label="bookings"
             />
           </div>
         </div>

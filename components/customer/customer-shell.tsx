@@ -23,7 +23,7 @@ import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/dashboard/applications", label: "Applications", icon: FileText },
+  { href: "/dashboard/applications", label: "Bookings", icon: FileText },
   { href: "/dashboard/payments", label: "Payments", icon: CreditCard },
   { href: "/dashboard/notifications", label: "Notifications", icon: Bell },
   { href: "/dashboard/profile", label: "Profile", icon: User },
@@ -56,7 +56,7 @@ export function CustomerShell({ children }: { children: React.ReactNode }) {
         <div className="container-page flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center text-center">
           <h1 className="text-2xl font-semibold tracking-tight">Sign in required</h1>
           <p className="mt-2 max-w-md text-sm text-muted-foreground">
-            Please sign in to access your VisaDrive dashboard, applications, and
+            Please sign in to access your VisaDrive dashboard, bookings, and
             payments.
           </p>
           <div className="mt-6 flex gap-2">
@@ -111,7 +111,7 @@ export function CustomerShell({ children }: { children: React.ReactNode }) {
                   <Button asChild size="sm" data-tour="customer-apply">
                     <Link href="/apply">
                       <PlusCircle className="size-4" aria-hidden />
-                      <span className="hidden sm:inline">New application</span>
+                      <span className="hidden sm:inline">New booking</span>
                       <span className="sm:hidden">Apply</span>
                     </Link>
                   </Button>

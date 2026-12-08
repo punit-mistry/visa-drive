@@ -21,7 +21,9 @@ export type AuditEntityType =
   | "destination"
   | "setting"
   | "staff"
-  | "partner";
+  | "partner"
+  | "credential"
+  | "ticket";
 
 export const AUDIT_ACTIONS = {
   APPLICATION_STATUS_CHANGED: "application.status_changed",
@@ -60,6 +62,25 @@ export const AUDIT_ACTIONS = {
   STAFF_ROLE_CHANGED: "staff.role_changed",
   STAFF_DEACTIVATED: "staff.deactivated",
 
+  /* Appointment-portal logins. Metadata is ids and field names only. */
+  CREDENTIAL_UPDATED: "credential.updated",
+  CREDENTIAL_REVEALED: "credential.revealed",
+
+  /* Appointment-first booking. */
+  APPOINTMENT_PREFERENCES_UPDATED: "appointment.preferences_updated",
+  APPOINTMENT_CONFIRMED: "appointment.confirmed",
+  APPOINTMENT_RESCHEDULED: "appointment.rescheduled",
+  APPOINTMENT_CANCELLED: "appointment.cancelled",
+  APPOINTMENT_NOTE_UPDATED: "appointment.note_updated",
+
+  /* Support tickets. Summaries never carry message bodies. */
+  TICKET_CREATED: "ticket.created",
+  TICKET_STATUS_CHANGED: "ticket.status_changed",
+  TICKET_ASSIGNED: "ticket.assigned",
+  TICKET_PRIORITY_CHANGED: "ticket.priority_changed",
+  TICKET_REPLIED: "ticket.replied",
+  TICKET_NOTE_ADDED: "ticket.note_added",
+
   SETTINGS_UPDATED: "settings.updated",
   SEED_RUN: "seed.run",
 
@@ -84,6 +105,8 @@ export const AUDIT_ACTIONS = {
   PARTNER_BOOKING_CREATED: "partner.booking_created",
   PARTNER_CUSTOMER_ADDED: "partner.customer_added",
   PARTNER_CUSTOMER_UPDATED: "partner.customer_updated",
+  PARTNER_TRAVELLER_SAVED: "partner.traveller_saved",
+  PARTNER_TRAVELLER_REMOVED: "partner.traveller_removed",
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];

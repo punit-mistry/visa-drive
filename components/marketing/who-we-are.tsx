@@ -99,7 +99,7 @@ export function WhoWeAre() {
               {/* The one figure on this section, and the client's own, so it
                   is set at display size rather than tucked into a badge. The
                   numeral is the serif from the hero — the same face that
-                  carries "Apply for your visa." — which is what makes a bare
+                  carries "Book your visa appointment date." — which is what makes a bare
                   number read as a statement instead of a data point. */}
               <div className="absolute -bottom-7 -left-4 flex items-center gap-4 rounded-2xl border border-border bg-card py-5 pl-5 pr-6 elev-xl sm:-left-6 sm:gap-5 sm:py-6 sm:pl-7 sm:pr-9">
                 <p className="numeral text-6xl leading-[0.85] text-brand sm:text-7xl lg:text-8xl">

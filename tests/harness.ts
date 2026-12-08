@@ -10,6 +10,8 @@ import { convexTest } from "convex-test";
 import type { TestConvex } from "convex-test";
 import schema from "../convex/schema";
 import type { Doc, Id } from "../convex/_generated/dataModel";
+import { api } from "../convex/_generated/api";
+import { earliestAppointmentDate } from "../lib/helpers/appointment-dates";
 import { computePricing } from "../lib/helpers/pricing";
 import type { UserRole } from "../lib/constants/roles";
 
@@ -260,6 +262,42 @@ export async function makeApplication(
       createdAt: now,
       updatedAt: now,
     });
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                appointments                                */
+/* -------------------------------------------------------------------------- */
+
+/** IST-midnight epoch ms, `days` days after today (IST). */
+export function futureDate(days: number): number {
+  return earliestAppointmentDate(Date.now()) + (days - 1) * 24 * 60 * 60 * 1000;
+}
+
+/**
+ * Give a draft the one thing `submit` now demands: a preferred appointment
+ * date, saved through the real applicant-side mutation.
+ */
+export async function addPreferredDate(
+  signedIn: ReturnType<typeof as>,
+  applicationId: Id<"applications">,
+  days = 10,
+): Promise<void> {
+  await signedIn.mutation(api.appointments.setAppointmentPreferences, {
+    applicationId,
+    preferredDates: [futureDate(days)],
+    unavailableDates: [],
+  });
+}
+
+/** An application row that is submitted and awaiting / holding an appointment. */
+export async function setAppointment(
+  t: T,
+  applicationId: Id<"applications">,
+  appointment: NonNullable<Doc<"applications">["appointment"]> | undefined,
+): Promise<void> {
+  await t.run(async (ctx) => {
+    await ctx.db.patch(applicationId, { appointment });
   });
 }
 

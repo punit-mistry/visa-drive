@@ -337,6 +337,8 @@ export async function notifyPartnerOfApplicationEvent(
     documentLabels?: string[];
     statusLabel?: string;
     reason?: string;
+    /** Extra template fields, merged over the defaults (appointment date etc.). */
+    extra?: Record<string, unknown>;
   },
 ): Promise<void> {
   if (!application.partnerId) return;
@@ -366,6 +368,7 @@ export async function notifyPartnerOfApplicationEvent(
       statusLabel: input.statusLabel,
       statusNote: input.reason,
       reason: input.reason,
+      ...input.extra,
     },
   });
 }

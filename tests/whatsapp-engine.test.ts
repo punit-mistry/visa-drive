@@ -103,7 +103,8 @@ function allText(r: StepResult): string {
 function toConfirm(): Session {
   const s = fresh();
   say(s, "Hi");
-  say(s, "1");
+  say(s, "1"); // Customer Support (B2C)
+  say(s, "1"); // Apply for New Visa
   say(s, "1"); // United States
   say(s, "1"); // Tourist
   say(s, "2"); // 90 days
@@ -115,18 +116,66 @@ function toConfirm(): Session {
 }
 
 describe("welcome and menu", () => {
-  it("answers Hi with the menu as a list of four options", () => {
+  it("answers Hi with the support menu as a list of five options", () => {
     const s = fresh();
     const r = say(s, "Hi");
     expect(s.state).toBe("menu");
     const m = lastReply(r);
     expect(m.type).toBe("list");
+    expect(m.body).toBe("Welcome to VisaDrive Support.");
     expect(rowTitles(m)).toEqual([
-      "Apply for New Visa",
-      "Visa Requirements",
+      "Customer Support (B2C)",
+      "Partner Support (B2B)",
       "Check Booking Status",
-      "Talk to Support",
+      "Raise a New Ticket",
+      "Talk to Support Agent",
     ]);
+    if (m.type !== "list") throw new Error("not a list");
+    expect(m.rows.map((row) => row.id)).toEqual([
+      "menu:b2c", "menu:b2b", "menu:status", "menu:ticket", "menu:support",
+    ]);
+  });
+
+  it("B2C sub-menu keeps apply and requirements reachable", () => {
+    const s = fresh("menu");
+    const r = say(s, "1");
+    expect(s.state).toBe("menu_b2c");
+    expect(rowTitles(lastReply(r))).toEqual([
+      "Apply for New Visa", "Visa Requirements", "Raise a ticket", "Main menu",
+    ]);
+    const a = fresh("menu_b2c");
+    say(a, "1");
+    expect(a.state).toBe("destination_p1");
+    const b = fresh("menu_b2c");
+    say(b, "2");
+    expect(b.state).toBe("req_destination_p1");
+    const c = fresh("menu_b2c");
+    say(c, "4");
+    expect(c.state).toBe("menu");
+  });
+
+  it("B2B sub-menu offers ticket, status, agent and main menu", () => {
+    const s = fresh("menu");
+    const r = say(s, "2");
+    expect(s.state).toBe("menu_b2b");
+    expect(rowTitles(lastReply(r))).toEqual([
+      "Raise a ticket", "Check booking status", "Talk to support agent", "Main menu",
+    ]);
+    const status = fresh("menu_b2b");
+    say(status, "2");
+    expect(status.state).toBe("status_reference");
+    const agent = fresh("menu_b2b");
+    expect(say(agent, "3").effects).toEqual([{ type: "handoff" }]);
+    const main = fresh("menu_b2b");
+    say(main, "4");
+    expect(main.state).toBe("menu");
+  });
+
+  it("back from a sub-menu returns to the main menu", () => {
+    const s = fresh("menu");
+    say(s, "1");
+    say(s, "back");
+    expect(s.state).toBe("menu");
   });
 
   it("re-shows the menu for unrecognised input", () => {
@@ -140,10 +189,15 @@ describe("welcome and menu", () => {
   it("selects menu options by number and by interactive id", () => {
     const a = fresh("menu");
     say(a, "1");
+    expect(a.state).toBe("menu_b2c");
+    say(a, "1");
     expect(a.state).toBe("destination_p1");
     const b = fresh("menu");
     send(b, pick("menu:status"));
     expect(b.state).toBe("status_reference");
+    const c = fresh("menu");
+    send(c, pick("menu:ticket"));
+    expect(c.state).toBe("ticket_customer_type");
   });
 });
 
@@ -179,7 +233,7 @@ describe("country selection", () => {
 
   it("pages through more than 9 destinations with a More row", () => {
     const cat = bigCatalogue(14);
-    const s2 = fresh("menu");
+    const s2 = fresh("menu_b2c");
     say(s2, "1", { catalogue: cat });
     const first = send(s2, pick("nonsense"), { catalogue: cat }); // invalid id re-shows page 1
     const list = lastReply(first);
@@ -454,8 +508,8 @@ describe("global commands", () => {
       say(s, "back");
       trail.push(s.state);
     }
-    expect(trail.slice(0, 8)).toEqual([
-      "email", "full_name", "travellers", "travel_date", "duration", "category", "destination_p1", "menu",
+    expect(trail.slice(0, 9)).toEqual([
+      "email", "full_name", "travellers", "travel_date", "duration", "category", "destination_p1", "menu_b2c", "menu",
     ]);
     expect(s.state).toBe("menu");
   });
@@ -470,6 +524,13 @@ describe("global commands", () => {
     ["email", "full_name"],
     ["confirm", "email"],
     ["status_reference", "menu"],
+    ["menu_b2c", "menu"],
+    ["menu_b2b", "menu"],
+    ["ticket_customer_type", "menu"],
+    ["ticket_booking_ref", "ticket_customer_type"],
+    ["ticket_category", "ticket_booking_ref"],
+    ["ticket_description", "ticket_category"],
+    ["ticket_confirm", "ticket_description"],
   ])("back from %s goes to %s", (from, to) => {
     const s: Session = { state: from, data: {}, history: [to] };
     const r = say(s, "back");
@@ -491,9 +552,9 @@ describe("global commands", () => {
     expect(s.state).toBe("handoff");
   });
 
-  it("menu option 4 hands off, and the bot stays quiet until reset", () => {
+  it("menu option 5 hands off, and the bot stays quiet until reset", () => {
     const s = fresh("menu");
-    expect(say(s, "4").effects).toEqual([{ type: "handoff" }]);
+    expect(say(s, "5").effects).toEqual([{ type: "handoff" }]);
     const quiet = say(s, "any question about my visa");
     expect(quiet.replies).toEqual([]);
     expect(quiet.effects).toEqual([]);
@@ -575,7 +636,7 @@ describe("unsupported media", () => {
 
 describe("requirements and status", () => {
   it("points to the website page, states no figures, and offers an enquiry", () => {
-    const s = fresh("menu");
+    const s = fresh("menu_b2c");
     say(s, "2");
     expect(s.state).toBe("req_destination_p1");
     const r = say(s, "1");
@@ -592,7 +653,7 @@ describe("requirements and status", () => {
   });
 
   it("requirements follow-up can return to the menu", () => {
-    const s = fresh("menu");
+    const s = fresh("menu_b2c");
     say(s, "2");
     say(s, "canada");
     say(s, "Main menu");
@@ -656,6 +717,8 @@ describe("Meta limits", () => {
     const states: StepId[] = [
       "welcome", "menu", "destination_p1", "destination_p2", "destination_p3", "req_destination_p1",
       "category", "duration", "travel_date", "travellers", "full_name", "email", "edit_choice", "status_reference",
+      "menu_b2c", "menu_b2b", "ticket_customer_type", "ticket_booking_ref", "ticket_category",
+      "ticket_description", "ticket_confirm", "ticket_edit_choice",
     ];
     for (const state of states) {
       const r = step({
@@ -695,5 +758,200 @@ describe("purity", () => {
     const snapshot = JSON.stringify(input);
     step({ ...input, message: text("tourist"), catalogue: SMALL, now: NOW, siteUrl: SITE });
     expect(JSON.stringify(input)).toBe(snapshot);
+  });
+});
+
+describe("support ticket flow", () => {
+  const DESCRIPTION = "My payment went through but the booking still shows unpaid";
+
+  /** From the main menu through to the confirm summary, asking the type. */
+  function ticketToConfirm(ref = "VD-2026-00042"): Session {
+    const s = fresh("menu");
+    say(s, "4"); // Raise a New Ticket
+    say(s, "2"); // Partner (B2B)
+    say(s, ref);
+    say(s, "2"); // Payment
+    say(s, DESCRIPTION);
+    return s;
+  }
+
+  it("from the main menu asks the customer type first", () => {
+    const s = fresh("menu");
+    const r = say(s, "4");
+    expect(s.state).toBe("ticket_customer_type");
+    const m = lastReply(r);
+    expect(m.type).toBe("buttons");
+    if (m.type !== "buttons") throw new Error();
+    expect(m.buttons.map((b) => b.title)).toEqual(["Customer (B2C)", "Partner (B2B)"]);
+  });
+
+  it("skips the type question from the B2C and B2B sub-menus", () => {
+    const c = fresh("menu_b2c");
+    say(c, "3");
+    expect(c.state).toBe("ticket_booking_ref");
+    expect(c.data.ticketCustomerType).toBe("b2c");
+    expect(c.data.ticketTypePreset).toBe(true);
+
+    const b = fresh("menu_b2b");
+    say(b, "1");
+    expect(b.state).toBe("ticket_booking_ref");
+    expect(b.data.ticketCustomerType).toBe("b2b");
+  });
+
+  it("walks the happy path and emits create_ticket with the collected data", () => {
+    const s = ticketToConfirm();
+    expect(s.state).toBe("ticket_confirm");
+    const summary = lastReply(say(s, "x")); // junk re-asks the summary
+    expect(summary.type).toBe("buttons");
+    expect(summary.body).toContain("VD-2026-00042");
+    expect(summary.body).toContain("Payment");
+    expect(summary.body).toContain(DESCRIPTION);
+
+    const done = send(s, pick("confirm:yes"));
+    expect(done.effects).toEqual([
+      {
+        type: "create_ticket",
+        data: {
+          customerType: "b2b",
+          bookingReference: "VD-2026-00042",
+          category: "payment",
+          description: DESCRIPTION,
+        },
+      },
+    ]);
+    expect(s.state).toBe("menu");
+    expect(s.data).toEqual({});
+    expect(s.history).toEqual([]);
+    expect(lastReply(done).type).toBe("list");
+  });
+
+  it("accepts skip / none for the booking reference and omits it from the effect", () => {
+    for (const word of ["skip", "None"]) {
+      const s = fresh("menu_b2c");
+      say(s, "3");
+      say(s, word);
+      expect(s.state).toBe("ticket_category");
+      expect(s.data.ticketBookingReference).toBe("");
+      say(s, "6"); // Other
+      say(s, DESCRIPTION);
+      const done = send(s, pick("confirm:yes"));
+      const effect = done.effects[0];
+      expect(effect?.type).toBe("create_ticket");
+      if (effect?.type === "create_ticket") {
+        expect(effect.data.bookingReference).toBeUndefined();
+        expect(effect.data.customerType).toBe("b2c");
+        expect(effect.data.category).toBe("other");
+      }
+    }
+  });
+
+  it("rejects a malformed reference and stays on the step", () => {
+    const s = fresh("ticket_booking_ref");
+    const r = say(s, "my booking");
+    expect(s.state).toBe("ticket_booking_ref");
+    expect(r.effects).toEqual([]);
+    expect(r.replies.length).toBe(2);
+    expect(s.data.ticketBookingReference).toBeUndefined();
+  });
+
+  it("enforces 10 to 1000 characters on the description", () => {
+    const s = fresh("ticket_description");
+    s.data = { ticketCustomerType: "b2c", ticketBookingReference: "", ticketCategory: "other" };
+    say(s, "too short");
+    expect(s.state).toBe("ticket_description");
+    say(s, "x".repeat(1001));
+    expect(s.state).toBe("ticket_description");
+    send(s, pick("nonsense"));
+    expect(s.state).toBe("ticket_description");
+    say(s, "x".repeat(1000));
+    expect(s.state).toBe("ticket_confirm");
+  });
+
+  it("offers the six categories as a list within Meta limits", () => {
+    const s = fresh("ticket_category");
+    const r = say(s, "???");
+    const m = lastReply(r);
+    expect(rowTitles(m)).toEqual([
+      "Booking & appointment", "Payment", "Documents", "Visa status", "Account / login", "Other",
+    ]);
+    expect(s.state).toBe("ticket_category");
+  });
+
+  it("edit changes one field and returns to the summary", () => {
+    const s = ticketToConfirm();
+    const r = say(s, "edit");
+    expect(s.state).toBe("ticket_edit_choice");
+    expect(rowTitles(lastReply(r))).toEqual(["Customer type", "Booking reference", "Topic", "Details"]);
+    send(s, pick("tedit:category"));
+    expect(s.state).toBe("ticket_category");
+    send(s, pick("tcat:documents"));
+    expect(s.state).toBe("ticket_confirm");
+    expect(s.data.ticketCategory).toBe("documents");
+    expect(s.data.ticketDescription).toBe(DESCRIPTION);
+    const done = send(s, pick("confirm:yes"));
+    const effect = done.effects[0];
+    expect(effect?.type === "create_ticket" && effect.data.category).toBe("documents");
+  });
+
+  it("edit works for every field by number and returns to confirm", () => {
+    const answers: Record<string, string> = {
+      "1": "1", // customer type -> B2C
+      "2": "VD-2026-00099",
+      "3": "1", // Booking & appointment
+      "4": "A brand new description of the issue",
+    };
+    for (const [n, answer] of Object.entries(answers)) {
+      const s = ticketToConfirm();
+      say(s, "edit");
+      say(s, n);
+      expect(s.state).not.toBe("ticket_edit_choice");
+      say(s, answer);
+      expect(s.state, `field ${n}`).toBe("ticket_confirm");
+    }
+  });
+
+  it("cancel resets to the menu without an effect", () => {
+    const s = ticketToConfirm();
+    const r = say(s, "cancel");
+    expect(r.effects).toEqual([]);
+    expect(s.state).toBe("menu");
+    expect(s.data).toEqual({});
+    expect(allText(r)).toContain("cancelled");
+  });
+
+  it("keeps global words working inside the flow: menu, agent, STOP and back", () => {
+    const m = ticketToConfirm();
+    say(m, "menu");
+    expect(m.state).toBe("menu");
+    expect(m.data).toEqual({});
+
+    const a = fresh("ticket_category");
+    expect(say(a, "agent").effects).toEqual([{ type: "handoff" }]);
+    expect(a.state).toBe("handoff");
+
+    const stop = fresh("ticket_description");
+    expect(say(stop, "STOP").effects).toEqual([{ type: "opt_out" }]);
+
+    const quiet = fresh("ticket_description");
+    expect(say(quiet, "hello there my friend", { optedOut: true }).replies).toEqual([]);
+
+    const back = fresh("menu_b2c");
+    say(back, "3");
+    say(back, "skip");
+    say(back, "back");
+    expect(back.state).toBe("ticket_booking_ref");
+    say(back, "back");
+    expect(back.state).toBe("menu_b2c");
+  });
+
+  it("copy never quotes fees, timelines or promises an outcome", () => {
+    const s = ticketToConfirm();
+    const everything = [
+      COPY.en.ticketBookingRefPrompt,
+      COPY.en.ticketDescriptionPrompt,
+      COPY.en.ticketSubmitted,
+      allText(say(s, "x")),
+    ].join("\n");
+    expect(everything).not.toMatch(/₹|Rs\.?\s?\d|\$\d|guarantee|will be approved|within \d+ (days|hours)/i);
   });
 });

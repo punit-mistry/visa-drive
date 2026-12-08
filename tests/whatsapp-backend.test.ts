@@ -211,7 +211,8 @@ async function readyBot() {
 /** Walk the bot through the whole enquiry flow up to (not including) confirm. */
 async function walkToConfirm(t: T, destSlug: string, email = "asha@example.test") {
   await say(t, "Hi");
-  await pick(t, "menu:apply");
+  await pick(t, "menu:b2c");
+  await pick(t, "b2c:apply");
   await pick(t, `dest:${destSlug}`);
   await pick(t, "cat:tourist");
   await pick(t, "dur:up_to_30");

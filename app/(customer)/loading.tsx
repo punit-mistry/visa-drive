@@ -12,7 +12,7 @@ import { VisaLoader } from "@/components/shared/visa-loader";
 export default function CustomerLoading() {
   return (
     <VisaLoader
-      label="Opening your applications"
+      label="Opening your bookings"
       hint="Fetching the latest status from our team."
       className="min-h-[50vh]"
     />

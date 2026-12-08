@@ -58,7 +58,7 @@ const ASSURANCES = [
   {
     icon: ServerCog,
     title: "Verified on our server",
-    body: "The amount and the signature are checked server-side before your application is marked paid.",
+    body: "The amount and the signature are checked server-side before your booking is marked paid.",
   },
   {
     icon: Lock,
@@ -82,13 +82,15 @@ export default function CheckoutPage() {
   const [paying, setPaying] = useState(false);
   const [notConfigured, setNotConfigured] = useState(false);
   const [paid, setPaid] = useState(false);
+  // Set when the server refuses an order because the date is not confirmed.
+  const [dateNotConfirmed, setDateNotConfirmed] = useState(false);
 
   if (detail === undefined) return <DetailSkeleton />;
   if (detail === null) {
     return (
       <ErrorState
-        title="Application not found"
-        description="This application does not exist or you do not have access to it."
+        title="Booking not found"
+        description="This booking does not exist or you do not have access to it."
       />
     );
   }
@@ -106,7 +108,7 @@ export default function CheckoutPage() {
         <PageHeader
           title="Payment"
           breadcrumbs={[
-            { label: "Applications", href: "/dashboard/applications" },
+            { label: "Bookings", href: "/dashboard/applications" },
             {
               label: application.referenceId,
               href: `/dashboard/applications/${applicationId}`,
@@ -115,13 +117,51 @@ export default function CheckoutPage() {
           ]}
         />
         <ErrorState
-          title="Finish your application first"
-          description="Payment becomes available once the application has been submitted. Your draft is saved and waiting."
+          title="Finish your booking first"
+          description="Payment becomes available once the booking has been submitted and your appointment is confirmed. Your draft is saved and waiting."
         />
         <Button asChild>
           <Link href={`/apply/${applicationId}`}>
             <ArrowLeft className="size-4" aria-hidden />
-            Continue application
+            Continue booking
+          </Link>
+        </Button>
+      </div>
+    );
+  }
+
+  const appointmentStatus = application.appointment?.status;
+  if (!alreadyPaid && (dateNotConfirmed || !detail.paymentAvailable)) {
+    const waiting = dateNotConfirmed || appointmentStatus === "awaiting_confirmation";
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="Payment"
+          breadcrumbs={[
+            { label: "Bookings", href: "/dashboard/applications" },
+            {
+              label: application.referenceId,
+              href: `/dashboard/applications/${applicationId}`,
+            },
+            { label: "Checkout" },
+          ]}
+        />
+        <ErrorState
+          title={
+            waiting
+              ? "Payment opens after your appointment is confirmed"
+              : "Payment is not open for this booking"
+          }
+          description={
+            waiting
+              ? "We have your preferred dates and will confirm one. We will notify you as soon as it is confirmed, and you can pay then. Nothing has been charged."
+              : "There is nothing to pay online for this booking right now. Open the booking to see where it stands."
+          }
+        />
+        <Button asChild>
+          <Link href={`/dashboard/applications/${applicationId}`}>
+            <ArrowLeft className="size-4" aria-hidden />
+            Back to booking
           </Link>
         </Button>
       </div>
@@ -177,13 +217,15 @@ export default function CheckoutPage() {
 
       if (verified) {
         setPaid(true);
-        toast.success("Payment received. Your application is now being processed.");
+        toast.success("Payment received. Your booking is now being processed.");
         router.push(`/dashboard/applications/${applicationId}`);
       } else {
         toast.error(notConfirmed);
       }
     } catch (error) {
-      if (errorCode(error) === "PAYMENT_NOT_CONFIGURED") {
+      if (errorCode(error) === "APPOINTMENT_NOT_CONFIRMED") {
+        setDateNotConfirmed(true);
+      } else if (errorCode(error) === "PAYMENT_NOT_CONFIGURED") {
         setNotConfigured(true);
         toast.info("Online payment is not available right now.");
       } else {
@@ -204,7 +246,7 @@ export default function CheckoutPage() {
         title="Complete your payment"
         description={`${application.referenceId} · ${application.visaProductName} · ${application.destinationName}`}
         breadcrumbs={[
-          { label: "Applications", href: "/dashboard/applications" },
+          { label: "Bookings", href: "/dashboard/applications" },
           {
             label: application.referenceId,
             href: `/dashboard/applications/${applicationId}`,
@@ -215,7 +257,7 @@ export default function CheckoutPage() {
           <Button asChild variant="outline">
             <Link href={`/dashboard/applications/${applicationId}`}>
               <ArrowLeft className="size-4" aria-hidden />
-              Back to application
+              Back to booking
             </Link>
           </Button>
         }
@@ -231,7 +273,7 @@ export default function CheckoutPage() {
               <p className="text-lg font-semibold">
                 {application.paymentStatus === "not_required"
                   ? "No payment is required"
-                  : "This application is already paid"}
+                  : "This booking is already paid"}
               </p>
               <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
                 <span>Payment status</span>
@@ -240,7 +282,7 @@ export default function CheckoutPage() {
             </div>
             <Button asChild>
               <Link href={`/dashboard/applications/${applicationId}`}>
-                View application
+                View booking
               </Link>
             </Button>
           </CardContent>
@@ -292,13 +334,13 @@ export default function CheckoutPage() {
                         Online payment is not configured yet
                       </p>
                       <p className="mt-1 text-muted-foreground">
-                        Your application is saved and the VisaDrive team will send you
+                        Your booking is saved and the VisaDrive team will send you
                         payment instructions. No money has been taken.
                       </p>
                       <Button asChild variant="outline" size="sm" className="mt-3 bg-background">
                         <a
                           href={`https://wa.me/?text=${encodeURIComponent(
-                            `Hi VisaDrive, I would like to pay for application ${application.referenceId}.`,
+                            `Hi VisaDrive, I would like to pay for booking ${application.referenceId}.`,
                           )}`}
                           target="_blank"
                           rel="noopener noreferrer"

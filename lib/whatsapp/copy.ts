@@ -11,9 +11,38 @@ import type { EnquiryData, Language } from "./types";
 export interface Copy {
   welcome: string;
   menuButton: string;
-  menuRows: { apply: string; requirements: string; status: string; support: string };
-  menuDescriptions: { apply: string; requirements: string; status: string; support: string };
+  menuRows: { b2c: string; b2b: string; status: string; ticket: string; support: string };
+  menuDescriptions: { b2c: string; b2b: string; status: string; ticket: string; support: string };
   pickFromMenu: string;
+
+  b2cMenuPrompt: string;
+  b2cMenuRows: { apply: string; requirements: string; ticket: string; main: string };
+  b2cMenuDescriptions: { apply: string; requirements: string; ticket: string; main: string };
+  b2bMenuPrompt: string;
+  b2bMenuRows: { ticket: string; status: string; support: string; main: string };
+  b2bMenuDescriptions: { ticket: string; status: string; support: string; main: string };
+
+  ticketCustomerTypePrompt: string;
+  ticketCustomerTypeButtons: { b2c: string; b2b: string };
+  ticketCustomerTypeInvalid: string;
+  ticketBookingRefPrompt: string;
+  ticketBookingRefInvalid: string;
+  ticketCategoryPrompt: string;
+  ticketCategoryButton: string;
+  ticketCategoryInvalid: string;
+  ticketDescriptionPrompt: string;
+  ticketDescriptionInvalid: string;
+  ticketSummary: (d: {
+    customerTypeLabel: string;
+    bookingReference: string | undefined;
+    categoryLabel: string;
+    description: string;
+  }) => string;
+  ticketEditPrompt: string;
+  ticketEditRows: { type: string; reference: string; category: string; description: string };
+  ticketInvalidEdit: string;
+  ticketSubmitted: string;
+  ticketCancelled: string;
 
   destinationPrompt: string;
   requirementsDestinationPrompt: string;
@@ -77,21 +106,83 @@ export interface Copy {
 }
 
 const en: Copy = {
-  welcome: "Hi, welcome to VisaDrive! How can I help you today?",
+  welcome: "Welcome to VisaDrive Support.",
   menuButton: "Choose an option",
   menuRows: {
-    apply: "Apply for New Visa",
-    requirements: "Visa Requirements",
+    b2c: "Customer Support (B2C)",
+    b2b: "Partner Support (B2B)",
     status: "Check Booking Status",
-    support: "Talk to Support",
+    ticket: "Raise a New Ticket",
+    support: "Talk to Support Agent",
   },
   menuDescriptions: {
-    apply: "Start a visa enquiry",
-    requirements: "See official details online",
+    b2c: "Visas, requirements, tickets",
+    b2b: "For our travel-agent partners",
     status: "Look up with your reference",
+    ticket: "Report a problem or question",
     support: "Chat with our team",
   },
   pickFromMenu: "Sorry, I didn't catch that. Please choose one of the options below, or reply with its number.",
+
+  b2cMenuPrompt: "Customer Support. What would you like to do?",
+  b2cMenuRows: {
+    apply: "Apply for New Visa",
+    requirements: "Visa Requirements",
+    ticket: "Raise a ticket",
+    main: "Main menu",
+  },
+  b2cMenuDescriptions: {
+    apply: "Start a visa enquiry",
+    requirements: "See official details online",
+    ticket: "Report a problem or question",
+    main: "Go back to the start",
+  },
+  b2bMenuPrompt: "Partner Support. What would you like to do?",
+  b2bMenuRows: {
+    ticket: "Raise a ticket",
+    status: "Check booking status",
+    support: "Talk to support agent",
+    main: "Main menu",
+  },
+  b2bMenuDescriptions: {
+    ticket: "Report a problem or question",
+    status: "Look up with your reference",
+    support: "Chat with our team",
+    main: "Go back to the start",
+  },
+
+  ticketCustomerTypePrompt: "Are you a customer or a travel-agent partner?",
+  ticketCustomerTypeButtons: { b2c: "Customer (B2C)", b2b: "Partner (B2B)" },
+  ticketCustomerTypeInvalid: "Please tap Customer or Partner (or reply 1 or 2).",
+  ticketBookingRefPrompt:
+    "If this is about a booking, please send its reference, for example VD-2026-00042. Reply \"skip\" if you don't have one.",
+  ticketBookingRefInvalid:
+    "That doesn't look like a booking reference. It looks like VD-2026-00042. Please check it, or reply \"skip\".",
+  ticketCategoryPrompt: "What is your ticket about?",
+  ticketCategoryButton: "Choose a topic",
+  ticketCategoryInvalid: "Sorry, I didn't catch that. Please choose a topic from the list, or reply with its number.",
+  ticketDescriptionPrompt:
+    "Please describe the problem in a few words (10 to 1000 characters). Please don't send passport numbers, passwords or payment card details.",
+  ticketDescriptionInvalid: "Please write between 10 and 1000 characters so our team can understand the issue.",
+  ticketSummary: (d) =>
+    [
+      "Please check your ticket:",
+      "",
+      `Type: ${d.customerTypeLabel}`,
+      `Booking reference: ${d.bookingReference ? d.bookingReference : "None"}`,
+      `Topic: ${d.categoryLabel}`,
+      `Details: ${d.description}`,
+    ].join("\n"),
+  ticketEditPrompt: "What would you like to change?",
+  ticketEditRows: {
+    type: "Customer type",
+    reference: "Booking reference",
+    category: "Topic",
+    description: "Details",
+  },
+  ticketInvalidEdit: "Please choose what to change from the list, or reply with its number.",
+  ticketSubmitted: "Thanks, I'm creating your ticket now.",
+  ticketCancelled: "No problem, I've cancelled that ticket. Nothing was sent.",
 
   destinationPrompt: "Which country are you travelling to? Choose from the list, or type the country name.",
   requirementsDestinationPrompt: "Which country would you like requirements for? Choose from the list, or type the name.",

@@ -7,6 +7,7 @@ import {
   Bot,
   ExternalLink,
   Hand,
+  LifeBuoy,
   Link2,
   Loader2,
   ShieldCheck,
@@ -19,7 +20,7 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
-import { LeadStatusBadge } from "@/components/shared/status-badge";
+import { LeadStatusBadge, TicketStatusBadge } from "@/components/shared/status-badge";
 import { friendlyError } from "@/lib/helpers/error-messages";
 import { formatDateTime, titleCase } from "@/lib/helpers/format";
 import { cn } from "@/lib/utils";
@@ -175,6 +176,29 @@ export function ThreadDetails({
                 <ExternalLink className="size-3" aria-hidden />
               </Link>
             </div>
+          </div>
+        )}
+
+        {detail.tickets.length > 0 && (
+          <div className="rounded-lg border border-border bg-surface p-3">
+            <p className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <LifeBuoy className="size-3.5" aria-hidden />
+              Support tickets
+            </p>
+            <ul className="mt-2 space-y-2">
+              {detail.tickets.map((ticket) => (
+                <li key={ticket._id} className="flex items-center justify-between gap-2">
+                  <Link
+                    href={`/admin/tickets/${ticket._id}`}
+                    className="min-w-0 truncate rounded-sm text-xs underline-offset-2 hover:underline focus-brand"
+                    title={ticket.subject}
+                  >
+                    {ticket.referenceId}
+                  </Link>
+                  <TicketStatusBadge status={ticket.status} size="sm" />
+                </li>
+              ))}
+            </ul>
           </div>
         )}
 

@@ -1101,6 +1101,61 @@ export function staffInviteEmail(
   return { subject: `Your ${SITE.name} team account`, html, text };
 }
 
+/* ------------------------- appointment confirmed -------------------------- */
+
+/**
+ * One template for confirmed / rescheduled / cancelled, driven by
+ * `data.appointmentKind`. Carries the date and reference only — a portal login
+ * is never emailed.
+ */
+export function appointmentUpdateEmail(
+  data: EmailTemplateData,
+): EmailTemplateResult {
+  const name = firstName(data.customerName ?? data.recipientName);
+  const kind =
+    data.appointmentKind === "rescheduled" || data.appointmentKind === "cancelled"
+      ? data.appointmentKind
+      : "confirmed";
+  const date =
+    typeof data.appointmentDate === "number" ? formatDate(data.appointmentDate) : "";
+
+  const heading =
+    kind === "cancelled"
+      ? "Your appointment was cancelled"
+      : kind === "rescheduled"
+        ? "Your appointment has moved"
+        : "Your appointment is confirmed";
+  const canned =
+    kind === "cancelled"
+      ? `Your visa appointment has been cancelled. Our team will be in touch about the next step.`
+      : kind === "rescheduled"
+        ? `Your visa appointment has been moved${date ? ` to <strong>${esc(date)}</strong>` : ""}.`
+        : `Your visa appointment is confirmed${date ? ` for <strong>${esc(date)}</strong>` : ""}.`;
+
+  const details = bookingLines(data);
+  if (date && kind !== "cancelled") {
+    details.unshift({ label: "Appointment date", value: date, emphasis: true });
+  }
+
+  const { html, text } = renderLayout({
+    preheader: date && kind !== "cancelled" ? `${heading}: ${date}.` : `${heading}.`,
+    heading,
+    intro: [`Hi ${esc(name)},`, lead(data, canned)],
+    details,
+    callout: data.reason
+      ? { title: "Note from your agent", body: clamp(data.reason, 600), tone: "info" }
+      : null,
+    cta: { label: "View your booking", url: applicationLink(data) },
+    outro: [],
+  });
+
+  return {
+    subject: `${heading}${data.referenceId ? ` — ${clamp(data.referenceId, 40)}` : ""} | ${SITE.name}`,
+    html,
+    text,
+  };
+}
+
 /* --------------------------- generic fallback ----------------------------- */
 
 /**
@@ -1146,6 +1201,7 @@ export const EMAIL_TEMPLATES = {
   admin_replied: adminRepliedEmail,
   documents_reminder: documentsReminderEmail,
   welcome: welcomeEmail,
+  appointment_update: appointmentUpdateEmail,
   generic: genericNotificationEmail,
 } satisfies Record<string, (data: EmailTemplateData) => EmailTemplateResult>;
 
@@ -1169,6 +1225,13 @@ export const TEMPLATE_BY_NOTIFICATION_TYPE: Record<string, EmailTemplateName> = 
   "application.final_document_ready": "final_document_ready",
   "conversation.admin_replied": "admin_replied",
   "application.documents_reminder": "documents_reminder",
+  "appointment.confirmed": "appointment_update",
+  "appointment.rescheduled": "appointment_update",
+  "appointment.cancelled": "appointment_update",
+  "partner.appointment_confirmed": "appointment_update",
+  "partner.appointment_rescheduled": "appointment_update",
+  "partner.appointment_cancelled": "appointment_update",
+  "partner.payment_requested": "payment_requested",
 };
 
 export function isEmailTemplateName(name: string): name is EmailTemplateName {

@@ -1,5 +1,13 @@
 import { z } from "zod";
 import { buttonsMessage, listMessage, textMessage } from "./builders";
+import {
+  TICKET_CATEGORIES,
+  TICKET_CUSTOMER_TYPE_LABELS,
+  TICKET_DESCRIPTION_MAX,
+  TICKET_DESCRIPTION_MIN,
+  ticketCategoryLabel,
+  type TicketCustomerType,
+} from "../constants/tickets";
 import { COPY, type Copy } from "./copy";
 import type {
   BotData,
@@ -13,6 +21,7 @@ import type {
   StepId,
   StepInput,
   StepResult,
+  TicketData,
 } from "./types";
 
 /* ============================================================================
@@ -206,11 +215,78 @@ type EditField = "destination" | "category" | "duration" | "date" | "travellers"
 const EDIT_FIELDS: EditField[] = ["destination", "category", "duration", "date", "travellers", "name", "email"];
 
 function menuOptions(copy: Copy): Option[] {
-  return (["apply", "requirements", "status", "support"] as const).map((k) => ({
+  return (["b2c", "b2b", "status", "ticket", "support"] as const).map((k) => ({
     id: `menu:${k}`,
     title: copy.menuRows[k],
     description: copy.menuDescriptions[k],
   }));
+}
+
+function b2cMenuOptions(copy: Copy): Option[] {
+  return (["apply", "requirements", "ticket", "main"] as const).map((k) => ({
+    id: `b2c:${k}`,
+    title: copy.b2cMenuRows[k],
+    description: copy.b2cMenuDescriptions[k],
+  }));
+}
+
+function b2bMenuOptions(copy: Copy): Option[] {
+  return (["ticket", "status", "support", "main"] as const).map((k) => ({
+    id: `b2b:${k}`,
+    title: copy.b2bMenuRows[k],
+    description: copy.b2bMenuDescriptions[k],
+  }));
+}
+
+function ticketTypeOptions(copy: Copy): Option[] {
+  return [
+    { id: "tc:b2c", title: copy.ticketCustomerTypeButtons.b2c },
+    { id: "tc:b2b", title: copy.ticketCustomerTypeButtons.b2b },
+  ];
+}
+
+function ticketCategoryOptions(): Option[] {
+  return TICKET_CATEGORIES.map((c) => ({ id: `tcat:${c.id}`, title: c.label }));
+}
+
+type TicketEditField = "type" | "reference" | "category" | "description";
+const TICKET_EDIT_FIELDS: TicketEditField[] = ["type", "reference", "category", "description"];
+
+function ticketEditOptions(copy: Copy): Option[] {
+  return TICKET_EDIT_FIELDS.map((f) => ({ id: `tedit:${f}`, title: copy.ticketEditRows[f] }));
+}
+
+function toTicketData(d: BotData): TicketData | null {
+  if (
+    !d.ticketCustomerType || d.ticketBookingReference === undefined ||
+    !d.ticketCategory || !d.ticketDescription
+  ) {
+    return null;
+  }
+  return {
+    customerType: d.ticketCustomerType,
+    ...(d.ticketBookingReference ? { bookingReference: d.ticketBookingReference } : {}),
+    category: d.ticketCategory,
+    description: d.ticketDescription,
+  };
+}
+
+function ticketMissingStep(d: BotData): StepId | null {
+  if (!d.ticketCustomerType) return "ticket_customer_type";
+  if (d.ticketBookingReference === undefined) return "ticket_booking_ref";
+  if (!d.ticketCategory) return "ticket_category";
+  if (!d.ticketDescription) return "ticket_description";
+  return null;
+}
+
+/** Same as `advance`, for the ticket flow's own summary + edit list. */
+function ticketAdvance(s: Session, normalNext: StepId): void {
+  if (s.history[s.history.length - 1] === "ticket_edit_choice") {
+    s.history = s.history.slice(0, -2);
+    s.state = "ticket_confirm";
+    return;
+  }
+  go(s, normalNext);
 }
 
 function confirmOptions(copy: Copy): Option[] {
@@ -249,6 +325,18 @@ function optionsFor(s: Session, state: StepId): Option[] | null {
       return requirementsFollowupOptions(s.copy);
     case "edit_choice":
       return EDIT_FIELDS.map((f) => ({ id: `edit:${f}`, title: s.copy.editRows[f] }));
+    case "menu_b2c":
+      return b2cMenuOptions(s.copy);
+    case "menu_b2b":
+      return b2bMenuOptions(s.copy);
+    case "ticket_customer_type":
+      return ticketTypeOptions(s.copy);
+    case "ticket_category":
+      return ticketCategoryOptions();
+    case "ticket_confirm":
+      return confirmOptions(s.copy);
+    case "ticket_edit_choice":
+      return ticketEditOptions(s.copy);
     default:
       return null;
   }
@@ -348,6 +436,37 @@ function promptFor(s: Session, state: StepId): OutboundMessage[] {
     }
     case "status_reference":
       return [textMessage(copy.statusPrompt)];
+    case "menu_b2c":
+      return [listMessage(copy.b2cMenuPrompt, copy.menuButton, toRows(b2cMenuOptions(copy)))];
+    case "menu_b2b":
+      return [listMessage(copy.b2bMenuPrompt, copy.menuButton, toRows(b2bMenuOptions(copy)))];
+    case "ticket_customer_type":
+      return [buttonsMessage(copy.ticketCustomerTypePrompt, ticketTypeOptions(copy))];
+    case "ticket_booking_ref":
+      return [textMessage(copy.ticketBookingRefPrompt)];
+    case "ticket_category":
+      return [listMessage(copy.ticketCategoryPrompt, copy.ticketCategoryButton, toRows(ticketCategoryOptions()))];
+    case "ticket_description":
+      return [textMessage(copy.ticketDescriptionPrompt)];
+    case "ticket_confirm": {
+      const data = toTicketData(s.data);
+      if (!data) return [textMessage(copy.noOptions)];
+      const description =
+        data.description.length > 600 ? `${data.description.slice(0, 599).trimEnd()}…` : data.description;
+      return [
+        buttonsMessage(
+          copy.ticketSummary({
+            customerTypeLabel: TICKET_CUSTOMER_TYPE_LABELS[data.customerType],
+            bookingReference: data.bookingReference,
+            categoryLabel: ticketCategoryLabel(data.category),
+            description,
+          }),
+          confirmOptions(copy),
+        ),
+      ];
+    }
+    case "ticket_edit_choice":
+      return [listMessage(copy.ticketEditPrompt, copy.editButton, toRows(ticketEditOptions(copy)))];
     case "handoff":
       return [textMessage(copy.handoff)];
     default:
@@ -421,20 +540,150 @@ function showMenu(s: Session): void {
 function handleMenu(s: Session, message: InboundMessage): void {
   const pick = pickOption(message, menuOptions(s.copy));
   switch (pick?.id) {
-    case "menu:apply":
-      go(s, destinationStep("enquiry", 1));
+    case "menu:b2c":
+      go(s, "menu_b2c");
       return showPrompt(s);
-    case "menu:requirements":
-      go(s, destinationStep("requirements", 1));
+    case "menu:b2b":
+      go(s, "menu_b2b");
       return showPrompt(s);
     case "menu:status":
       go(s, "status_reference");
       return showPrompt(s);
+    case "menu:ticket":
+      return startTicket(s);
     case "menu:support":
       return startHandoff(s);
     default:
       return reprompt(s, s.copy.pickFromMenu);
   }
+}
+
+/** Begin the ticket flow; a sub-menu passes the customer type so we don't ask. */
+function startTicket(s: Session, preset?: TicketCustomerType): void {
+  s.data = preset ? { ticketCustomerType: preset, ticketTypePreset: true } : {};
+  go(s, preset ? "ticket_booking_ref" : "ticket_customer_type");
+  showPrompt(s);
+}
+
+function handleMenuB2c(s: Session, message: InboundMessage): void {
+  const pick = pickOption(message, b2cMenuOptions(s.copy));
+  switch (pick?.id) {
+    case "b2c:apply":
+      go(s, destinationStep("enquiry", 1));
+      return showPrompt(s);
+    case "b2c:requirements":
+      go(s, destinationStep("requirements", 1));
+      return showPrompt(s);
+    case "b2c:ticket":
+      return startTicket(s, "b2c");
+    case "b2c:main":
+      return showMenu(s);
+    default:
+      return reprompt(s, s.copy.pickFromMenu);
+  }
+}
+
+function handleMenuB2b(s: Session, message: InboundMessage): void {
+  const pick = pickOption(message, b2bMenuOptions(s.copy));
+  switch (pick?.id) {
+    case "b2b:ticket":
+      return startTicket(s, "b2b");
+    case "b2b:status":
+      go(s, "status_reference");
+      return showPrompt(s);
+    case "b2b:support":
+      return startHandoff(s);
+    case "b2b:main":
+      return showMenu(s);
+    default:
+      return reprompt(s, s.copy.pickFromMenu);
+  }
+}
+
+/* ------------------------------ ticket flow ------------------------------- */
+
+function handleTicketCustomerType(s: Session, message: InboundMessage): void {
+  const pick = pickOption(message, ticketTypeOptions(s.copy));
+  if (!pick) return reprompt(s, s.copy.ticketCustomerTypeInvalid);
+  const customerType: TicketCustomerType = pick.id === "tc:b2b" ? "b2b" : "b2c";
+  s.data = { ...s.data, ticketCustomerType: customerType, ticketTypePreset: false };
+  ticketAdvance(s, "ticket_booking_ref");
+  showPrompt(s);
+}
+
+const SKIP_WORDS = new Set(["skip", "none", "no", "n/a", "na"]);
+
+function handleTicketBookingRef(s: Session, message: InboundMessage): void {
+  if (message.type !== "text") return reprompt(s, s.copy.ticketBookingRefInvalid);
+  if (SKIP_WORDS.has(norm(message.text))) {
+    s.data = { ...s.data, ticketBookingReference: "" };
+  } else {
+    const match = REFERENCE_PATTERN.exec(message.text);
+    if (!match) return reprompt(s, s.copy.ticketBookingRefInvalid);
+    s.data = { ...s.data, ticketBookingReference: match[0].toUpperCase() };
+  }
+  ticketAdvance(s, "ticket_category");
+  showPrompt(s);
+}
+
+function handleTicketCategory(s: Session, message: InboundMessage): void {
+  const pick = pickOption(message, ticketCategoryOptions());
+  if (!pick) return reprompt(s, s.copy.ticketCategoryInvalid);
+  s.data = { ...s.data, ticketCategory: pick.id.slice("tcat:".length) };
+  ticketAdvance(s, "ticket_description");
+  showPrompt(s);
+}
+
+function handleTicketDescription(s: Session, message: InboundMessage): void {
+  const description = message.type === "text" ? message.text.trim() : "";
+  if (description.length < TICKET_DESCRIPTION_MIN || description.length > TICKET_DESCRIPTION_MAX) {
+    return reprompt(s, s.copy.ticketDescriptionInvalid);
+  }
+  s.data = { ...s.data, ticketDescription: description };
+  ticketAdvance(s, "ticket_confirm");
+  showPrompt(s);
+}
+
+function handleTicketConfirm(s: Session, message: InboundMessage): void {
+  const pick = pickOption(message, confirmOptions(s.copy));
+  switch (pick?.id) {
+    case "confirm:yes": {
+      const data = toTicketData(s.data);
+      if (!data) {
+        // Defensive: should be unreachable. Resume at the first missing field.
+        s.state = ticketMissingStep(s.data) ?? "ticket_customer_type";
+        return showPrompt(s);
+      }
+      s.effects.push({ type: "create_ticket", data });
+      resetToMenu(s);
+      s.replies.push(textMessage(s.copy.ticketSubmitted));
+      return showPrompt(s);
+    }
+    case "confirm:edit":
+      go(s, "ticket_edit_choice");
+      return showPrompt(s);
+    case "confirm:cancel":
+      resetToMenu(s);
+      s.replies.push(textMessage(s.copy.ticketCancelled));
+      return showPrompt(s);
+    default:
+      return reprompt(s, s.copy.invalidConfirm);
+  }
+}
+
+const TICKET_EDIT_TARGET: Record<TicketEditField, StepId> = {
+  type: "ticket_customer_type",
+  reference: "ticket_booking_ref",
+  category: "ticket_category",
+  description: "ticket_description",
+};
+
+function handleTicketEditChoice(s: Session, message: InboundMessage): void {
+  const pick = pickOption(message, ticketEditOptions(s.copy));
+  const field = TICKET_EDIT_FIELDS.find((f) => `tedit:${f}` === pick?.id);
+  if (!field) return reprompt(s, s.copy.ticketInvalidEdit);
+  go(s, TICKET_EDIT_TARGET[field]);
+  showPrompt(s);
 }
 
 function handleDestination(s: Session, message: InboundMessage, dest: { purpose: Purpose; page: number }): void {
@@ -603,6 +852,22 @@ function handleStep(s: Session, message: InboundMessage): void {
       return handleEditChoice(s, message);
     case "status_reference":
       return handleStatusReference(s, message);
+    case "menu_b2c":
+      return handleMenuB2c(s, message);
+    case "menu_b2b":
+      return handleMenuB2b(s, message);
+    case "ticket_customer_type":
+      return handleTicketCustomerType(s, message);
+    case "ticket_booking_ref":
+      return handleTicketBookingRef(s, message);
+    case "ticket_category":
+      return handleTicketCategory(s, message);
+    case "ticket_description":
+      return handleTicketDescription(s, message);
+    case "ticket_confirm":
+      return handleTicketConfirm(s, message);
+    case "ticket_edit_choice":
+      return handleTicketEditChoice(s, message);
     case "handoff":
       // A human owns the thread; the bot stays quiet until a global command.
       return;
