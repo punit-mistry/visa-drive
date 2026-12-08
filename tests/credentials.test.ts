@@ -25,10 +25,12 @@ import {
   type UserFixture,
 } from "./harness";
 
+// Generated per run, so no credential-shaped literal lives in the source.
+const RUN = Math.random().toString(36).slice(2, 10);
 const SECRETS = {
-  loginId: "traveller.login@example.com",
-  password: "Sup3r-Secret-Pw!",
-  answers: ["Rover the dog", "Mumbai", "Blue Door School"],
+  loginId: `login-${RUN}`,
+  password: `Pw-${RUN}-Xq7!`,
+  answers: [`answer-a-${RUN}`, `answer-b-${RUN}`, `answer-c-${RUN}`],
 };
 
 const CREDENTIAL_INPUT = {
@@ -155,7 +157,7 @@ describe("B2C customer vault", () => {
     for (const secret of ALL_SECRET_STRINGS) expect(stored).not.toContain(secret);
     expect(rows[0].loginIdCipher.startsWith("v1:")).toBe(true);
     expect(rows[0].passwordCipher.split(":")).toHaveLength(3);
-    expect(rows[0].loginIdHint).toBe("tr•••@example.com");
+    expect(rows[0].loginIdHint).toBe(`${SECRETS.loginId.slice(0, 2)}•••`);
 
     const revealed = await me.action(api.appointmentCredentials.reveal, {
       target: { kind: "self" },
