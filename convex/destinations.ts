@@ -13,6 +13,7 @@ import {
   requirePermission,
 } from "./lib/auth";
 import { AUDIT_ACTIONS, diffFields, recordAudit } from "./lib/audit";
+import { compareDestinations } from "./lib/destinationOrder";
 import { PERMISSIONS } from "../lib/constants/roles";
 import { startingPrice } from "../lib/helpers/pricing";
 
@@ -96,18 +97,34 @@ async function productsFor(
 /**
  * Public destination grid.
  *
- * Ordered by `displayOrder` straight off the `by_published_order` index, and
- * each card carries its own `productCount` / `startingPrice` so the marketing
- * page needs exactly one query.
+ * Read in `displayOrder` off the `by_published_order` index, then sorted with
+ * the United States first. Each card carries its own `productCount` /
+ * `startingPrice` so the marketing page needs exactly one query.
  */
 export const listPublished = query({
   args: { limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const destinations = await ctx.db
+    const limit = Math.min(args.limit ?? CATALOGUE_LIMIT, CATALOGUE_LIMIT);
+
+    /**
+     * The United States leads every list on the site.
+     *
+     * It is the bulk of the work that actually comes through the door, so
+     * it should not depend on where an admin happened to drag it in the
+     * catalogue order. Deciding it here rather than in each of the seven
+     * surfaces that read this query means they cannot disagree.
+     *
+     * The whole published set is read before the cut, so the US is still
+     * first even when its `displayOrder` puts it past the limit. Products
+     * are then loaded only for the rows that survive the slice.
+     */
+    const all = await ctx.db
       .query("destinations")
       .withIndex("by_published_order", (q) => q.eq("isPublished", true))
       .order("asc")
-      .take(Math.min(args.limit ?? CATALOGUE_LIMIT, CATALOGUE_LIMIT));
+      .take(CATALOGUE_LIMIT);
+
+    const destinations = [...all].sort(compareDestinations).slice(0, limit);
 
     const cards = [];
     // One indexed read per destination - never a scan across all products.
@@ -117,12 +134,34 @@ export const listPublished = query({
         ...destination,
         productCount: products.length,
         startingPrice: startingPrice(products),
+        // Free here — the products are already loaded — and it lets a surface
+        // quote `startingPrice` without fetching every product again just to
+        // find out whether the figure may be presented as official.
+        hasDemoContent: products.some((product) => product.isDemoContent),
+        fastestProcessingDays: fastestProcessingDays(products),
       });
     }
 
     return cards;
   },
 });
+
+/**
+ * The shortest advertised processing time across a destination's products.
+ *
+ * `null` unless an administrator has actually entered one — an absent figure
+ * renders as nothing at all rather than as a guess, because a processing time
+ * is the claim a traveller plans a trip around.
+ */
+function fastestProcessingDays(
+  products: { processingTimeMinDays?: number }[],
+): number | null {
+  const days = products
+    .map((product) => product.processingTimeMinDays)
+    .filter((value): value is number => typeof value === "number" && value > 0);
+
+  return days.length > 0 ? Math.min(...days) : null;
+}
 
 /**
  * Public destination page.
@@ -215,7 +254,7 @@ export const listAll = query({
       });
     }
 
-    return withCounts.sort((a, b) => a.displayOrder - b.displayOrder);
+    return withCounts.sort(compareDestinations);
   },
 });
 

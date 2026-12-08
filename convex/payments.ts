@@ -19,7 +19,8 @@ import {
 } from "./lib/auth";
 import { AUDIT_ACTIONS, recordAudit } from "./lib/audit";
 import { generateReference } from "./lib/references";
-import { pricingForProduct } from "./applications";
+import { dispatchPaymentRequest, isPaymentAvailable } from "./lib/appointments";
+import { partnerCanTrade } from "../lib/constants/partners";
 import { formatMoney } from "../lib/helpers/pricing";
 import { NOTIFICATION_TYPES, dedupeKeys } from "../lib/constants/notifications";
 import { PERMISSIONS } from "../lib/constants/roles";
@@ -259,9 +260,13 @@ export const prepareOrderInternal = internalMutation({
     const access = await requireApplicationAccess(ctx, args.applicationId);
     const application = access.application;
 
-    // Paying is something the customer does for their own booking. Staff
-    // collecting money use `recordManualPayment`, which is audited.
-    if (access.viaStaff) {
+    // Paying is something the applicant side does: the customer who owns the
+    // booking, or the partner who placed it (B2B). Staff collecting money use
+    // `recordManualPayment`, which is audited. Keyed on ownership / partner
+    // placement, not on the staff grant: a colleague paying for their own visa
+    // is a customer at that moment. `requireApplicationAccess` has already
+    // verified a partner is approved and owns this booking (`viaPartner`).
+    if (!access.isOwner && !access.viaPartner) {
       throw new ConvexError({
         code: "FORBIDDEN",
         message: "Staff cannot start a checkout on a customer's behalf.",
@@ -297,28 +302,46 @@ export const prepareOrderInternal = internalMutation({
       });
     }
 
-    /* --------------------------- recompute price --------------------------- */
+    /* ------------------------ appointment-first gate ------------------------ */
 
-    const product = await ctx.db.get(application.visaProductId);
-    if (!product) authError("NOT_FOUND", "This visa service is no longer available.");
+    // RULE: a booking that carries an `appointment` record may only be paid
+    // once staff have CONFIRMED the appointment. A legacy booking with no
+    // `appointment` field predates the appointment-first flow and keeps the old
+    // behaviour (payable straight away), so in-flight old bookings are not
+    // stranded.
+    if (application.appointment && application.appointment.status !== "confirmed") {
+      throw new ConvexError({
+        code: "APPOINTMENT_NOT_CONFIRMED",
+        message:
+          "Payment opens once the VisaDrive team has confirmed your appointment date.",
+      });
+    }
+
+    /* ------------------------------ frozen price ----------------------------- */
 
     const now = Date.now();
-    // The authoritative amount. Not the client's, and not even the stored
-    // snapshot — the catalogue row is re-read and the maths re-run here so a
-    // tampered or stale snapshot cannot be charged.
-    const pricing = pricingForProduct(product, application.travellerCount, now);
+    // The authoritative amount is the snapshot frozen at submission
+    // (`applications.submit`, which computed it server-side from the catalogue —
+    // at the partner price on a B2B booking). It is deliberately NOT re-priced
+    // here: the customer agreed to that figure, and a catalogue edit between
+    // submitting and paying must not change what they are charged.
+    const pricing = application.pricing;
+
+    if (application.partnerId) {
+      const partner = await ctx.db.get(application.partnerId);
+      if (!partner || partner.isDeleted || !partnerCanTrade(partner.status)) {
+        throw new ConvexError({
+          code: "PARTNER_NOT_APPROVED",
+          message: "This booking's partner account is not currently active.",
+        });
+      }
+    }
 
     if (pricing.total <= 0) {
       throw new ConvexError({
         code: "PAYMENT_NOT_REQUIRED",
         message: "There is nothing to pay for this service.",
       });
-    }
-
-    if (pricing.total !== application.pricing.total) {
-      // Keep the snapshot and the receipt in step, so what the customer is
-      // charged is also what their invoice and the finance report show.
-      await ctx.db.patch(application._id, { pricing, updatedAt: now });
     }
 
     /* ---------------------------- payment row ----------------------------- */
@@ -951,6 +974,58 @@ export const recordManualPayment = mutation({
     });
 
     return { paymentId, receiptNumber };
+  },
+});
+
+/**
+ * Re-send the "payment is due" request for a confirmed appointment.
+ *
+ * The "payment link" is the in-app checkout page (`/checkout/{id}`); Razorpay
+ * hosted Payment Links are NOT implemented. The dedupe key carries an hourly
+ * bucket, so a staff member hammering the button sends at most one request per
+ * hour per booking. The first request goes out automatically on
+ * `appointments.confirmAppointment`.
+ */
+export const sendPaymentRequest = mutation({
+  args: { applicationId: v.id("applications") },
+  returns: v.object({ sent: v.boolean() }),
+  handler: async (ctx, args) => {
+    await requirePermission(ctx, PERMISSIONS.APPOINTMENT_MANAGE);
+    const access = await requireApplicationAccess(ctx, args.applicationId, {
+      write: true,
+    });
+    if (!access.viaStaff) {
+      authError("FORBIDDEN", "Only VisaDrive staff can send a payment request.");
+    }
+    const application = access.application;
+
+    if (!isPaymentAvailable(application)) {
+      throw new ConvexError({
+        code: "PAYMENT_NOT_AVAILABLE",
+        message:
+          "There is nothing to request: the appointment must be confirmed and an online payment still owed.",
+      });
+    }
+
+    const hourBucket = Math.floor(Date.now() / 3_600_000);
+    const sent = await dispatchPaymentRequest(
+      ctx,
+      application,
+      `resend:${hourBucket}`,
+    );
+
+    if (sent) {
+      await recordAudit(ctx, {
+        actor: access.user,
+        action: AUDIT_ACTIONS.PAYMENT_REQUEST_SENT,
+        entityType: "application",
+        entityId: application._id,
+        summary: `${access.user.fullName} re-sent the payment request for ${application.referenceId}.`,
+        after: { total: application.pricing.total },
+      });
+    }
+
+    return { sent };
   },
 });
 

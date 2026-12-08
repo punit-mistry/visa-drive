@@ -44,9 +44,9 @@ export default async function DestinationPage({
       <DestinationDetail slug={slug} />
       <FinalCta
         title="Ready to plan your next journey?"
-        description="Start your application online, or speak to someone who has handled this route before."
+        description="Start your booking online, or speak to someone who has handled this route before."
         primaryHref="/destinations"
-        primaryLabel="Start your application"
+        primaryLabel="Start your booking"
         secondaryHref="/contact"
         secondaryLabel="Talk to an expert"
         withDisclaimer={false}

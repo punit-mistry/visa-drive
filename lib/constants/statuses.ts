@@ -65,7 +65,7 @@ export const APPLICATION_STATUS_CONFIG: Record<ApplicationStatus, StatusConfig> 
   submitted: {
     value: "submitted",
     label: "Submitted",
-    customerLabel: "Application created",
+    customerLabel: "Booking created",
     description: "The customer has submitted the booking request.",
     tone: "info",
     timelineOrder: 1,
@@ -360,6 +360,36 @@ export const CONVERSATION_STATUS_CONFIG: Record<
   pending: { label: "Pending", tone: "warning" },
   resolved: { label: "Resolved", tone: "success" },
   closed: { label: "Closed", tone: "neutral" },
+};
+
+/* ------------------------------ appointments ------------------------------ */
+
+export const APPOINTMENT_STATUSES = [
+  "awaiting_confirmation",
+  "confirmed",
+  "cancelled",
+] as const;
+export type AppointmentStatusValue = (typeof APPOINTMENT_STATUSES)[number];
+
+export const APPOINTMENT_STATUS_CONFIG: Record<
+  AppointmentStatusValue,
+  { label: string; tone: StatusTone; description: string }
+> = {
+  awaiting_confirmation: {
+    label: "Awaiting confirmation",
+    tone: "warning",
+    description: "Your preferred dates are with our team. We will confirm one.",
+  },
+  confirmed: {
+    label: "Confirmed",
+    tone: "progress",
+    description: "Your appointment date is fixed.",
+  },
+  cancelled: {
+    label: "Cancelled",
+    tone: "neutral",
+    description: "This appointment was cancelled.",
+  },
 };
 
 /* --------------------------- tone -> tailwind ---------------------------- */

@@ -1,19 +1,20 @@
 import type { Metadata, Viewport } from "next";
-import { Instrument_Serif, Manrope } from "next/font/google";
-import { ClerkProvider } from "@clerk/nextjs";
+import { Bricolage_Grotesque, Manrope } from "next/font/google";
 
-import { ConvexClientProvider } from "@/components/providers/convex-client-provider";
+import { FlightTransition } from "@/components/marketing/flight-transition";
 import { ThemeProvider } from "@/components/providers/theme-provider";
-import { SetupRequired } from "@/components/shared/setup-required";
 import { Toaster } from "@/components/ui/sonner";
 import { SITE } from "@/lib/constants/site";
 
 import "./globals.css";
 
 /**
- * Editorial pairing: a high-contrast serif carries the display type, a
- * humanist sans carries everything functional — navigation, forms, tables and
- * the whole of the portal and CRM. The serif never appears in UI chrome.
+ * One family across every surface.
+ *
+ * Bricolage carries the display type and the UI alike; Manrope stays only as
+ * the metric fallback while the variable font loads. The editorial serif that
+ * used to carry headlines is gone — it set a different tone from the product
+ * behind it, and the sizes it wanted were doing the shouting.
  */
 const manrope = Manrope({
   subsets: ["latin"],
@@ -21,12 +22,15 @@ const manrope = Manrope({
   display: "swap",
 });
 
-const instrumentSerif = Instrument_Serif({
+/**
+ * Dashboard display face. Used for the headings and figures inside the
+ * portal and the CRM only, so the dashboards have their own voice while the
+ * body type stays the calm sans. Marketing keeps the editorial serif.
+ */
+const bricolage = Bricolage_Grotesque({
   subsets: ["latin"],
-  variable: "--font-instrument",
+  variable: "--font-bricolage",
   display: "swap",
-  weight: ["400"],
-  style: ["normal", "italic"],
 });
 
 export const metadata: Metadata = {
@@ -65,10 +69,6 @@ export const metadata: Metadata = {
     index: true,
     follow: true,
   },
-  icons: {
-    icon: "/brand/visadrive-logo-sm.png",
-    apple: "/brand/visadrive-logo-sm.png",
-  },
 };
 
 export const viewport: Viewport = {
@@ -80,58 +80,23 @@ export const viewport: Viewport = {
   initialScale: 1,
 };
 
-const clerkPublishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
-
+/**
+ * The root layout carries the document, the fonts, the theme and the page
+ * transition — and no authentication.
+ *
+ * Clerk and the authenticated Convex client are mounted per surface instead
+ * (see `AuthenticatedProviders`), because mounting them here meant every
+ * visitor to the public site downloaded and ran an authentication SDK to
+ * read a page about tourist visas.
+ */
 export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
-  const body = clerkPublishableKey ? (
-    <ClerkProvider
-      publishableKey={clerkPublishableKey}
-      appearance={{
-        variables: {
-          // Clerk's own token names, kept in step with the palette in
-          // globals.css so its hosted forms are indistinguishable from ours.
-          colorPrimary: "#c62222",
-          colorForeground: "#17141a",
-          colorMutedForeground: "#716d78",
-          colorBorder: "#e7e5ea",
-          colorDanger: "#b42318",
-          colorSuccess: "#0e9f6e",
-          colorWarning: "#d97706",
-          borderRadius: "0.625rem",
-          fontFamily: "var(--font-manrope)",
-        },
-        elements: {
-          formButtonPrimary:
-            "bg-primary hover:bg-brand-deep text-primary-foreground shadow-none",
-          card: "shadow-none border border-border",
-        },
-      }}
-    >
-      <ConvexClientProvider>{children}</ConvexClientProvider>
-    </ClerkProvider>
-  ) : (
-    <SetupRequired
-      title="Clerk is not configured"
-      missing={[
-        "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY",
-        "CLERK_SECRET_KEY",
-      ]}
-      steps={[
-        "Create a free application at dashboard.clerk.com.",
-        "Copy the publishable and secret keys into .env.local.",
-        "Add a JWT template named `convex`, then run: npx convex env set CLERK_JWT_ISSUER_DOMAIN <issuer-url>",
-        "Restart `npm run dev`.",
-      ]}
-    />
-  );
-
   return (
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${manrope.variable} ${instrumentSerif.variable}`}
+      className={`${manrope.variable} ${bricolage.variable}`}
     >
       <body className="min-h-screen bg-background font-sans antialiased">
         <ThemeProvider
@@ -140,7 +105,11 @@ export default function RootLayout({
           enableSystem={false}
           disableTransitionOnChange
         >
-          {body}
+          {children}
+          {/* Mounted at the root, not in the marketing layout: it has to
+              outlive the navigation it is animating. It installs nothing
+              while the visitor is inside the portal or the CRM. */}
+          <FlightTransition />
           <Toaster
             position="top-right"
             richColors

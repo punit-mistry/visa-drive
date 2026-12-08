@@ -20,7 +20,7 @@ export default function PaymentsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Payments"
-        description="Every payment and refund recorded against your applications."
+        description="Every payment and refund recorded against your bookings."
       />
 
       {payments === undefined ? (
@@ -29,7 +29,7 @@ export default function PaymentsPage() {
         <EmptyState
           icon={CreditCard}
           title="No payments yet"
-          description="Payments for your applications will appear here once they are created."
+          description="Payments for your bookings will appear here once they are created."
           action={
             <Button asChild>
               <Link href="/dashboard/applications">View applications</Link>

@@ -8,12 +8,13 @@ import type { MutationCtx } from "../_generated/server";
  * read-modify-write below is safe without extra locking.
  * ========================================================================== */
 
-export type ReferenceKind = "application" | "enquiry" | "receipt";
+export type ReferenceKind = "application" | "enquiry" | "receipt" | "ticket";
 
 const PREFIX: Record<ReferenceKind, string> = {
   application: "VD",
   enquiry: "ENQ",
   receipt: "RCP",
+  ticket: "TKT",
 };
 
 async function nextSequence(ctx: MutationCtx, name: string): Promise<number> {
@@ -48,7 +49,7 @@ export async function generateReference(
 
 /** Loose shape check used when a reference arrives from a URL or form. */
 export function isValidReference(value: string): boolean {
-  return /^(VD|ENQ|RCP)-\d{4}-\d{5}$/.test(value.trim().toUpperCase());
+  return /^(VD|ENQ|RCP|TKT)-\d{4}-\d{5}$/.test(value.trim().toUpperCase());
 }
 
 export function normaliseReference(value: string): string {

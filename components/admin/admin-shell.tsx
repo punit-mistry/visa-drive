@@ -7,13 +7,14 @@ import { Show, UserButton } from "@clerk/nextjs";
 import {
   BarChart3,
   BookOpen,
+  Building2,
   ClipboardList,
   CreditCard,
   FileText,
   LayoutDashboard,
-  Loader2,
+  LifeBuoy,
   Menu,
-  MessageSquare,
+  MessageCircle,
   Settings,
   ShieldCheck,
   Users,
@@ -21,6 +22,9 @@ import {
 } from "lucide-react";
 
 import { Logo } from "@/components/shared/logo";
+import { HelpAssistant } from "@/components/shared/help-assistant";
+import { VisaLoader } from "@/components/shared/visa-loader";
+import { AccountBlockedState, AccountSetupState } from "@/components/shared/account-state";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -47,7 +51,16 @@ const NAV_GROUPS = [
     items: [
       { href: "/admin/applications", label: "Applications", icon: FileText, permission: PERMISSIONS.APPLICATION_VIEW_ALL },
       { href: "/admin/enquiries", label: "Enquiries", icon: ClipboardList, permission: PERMISSIONS.ENQUIRY_VIEW },
-      { href: "/admin/conversations", label: "Conversations", icon: MessageSquare, permission: PERMISSIONS.CONVERSATION_VIEW_ALL },
+      { href: "/admin/whatsapp", label: "WhatsApp", icon: MessageCircle, permission: PERMISSIONS.WHATSAPP_VIEW },
+      { href: "/admin/tickets", label: "Tickets", icon: LifeBuoy, permission: PERMISSIONS.TICKET_VIEW },
+      // Conversations is hidden from the menu for now, at the client's
+      // request. Nothing else is switched off: the route, its permission
+      // (CONVERSATION_VIEW_ALL) and the notification deep links into
+      // /admin/conversations/<id> all still work, so an email or in-app
+      // notification about a customer message still opens the thread. Put
+      // the line back — and the MessageSquare import with it — to restore
+      // the menu entry.
+      // { href: "/admin/conversations", label: "Conversations", icon: MessageSquare, permission: PERMISSIONS.CONVERSATION_VIEW_ALL },
       { href: "/admin/payments", label: "Payments", icon: CreditCard, permission: PERMISSIONS.PAYMENT_VIEW },
     ],
   },
@@ -55,6 +68,7 @@ const NAV_GROUPS = [
     label: "People",
     items: [
       { href: "/admin/customers", label: "Customers", icon: Users, permission: PERMISSIONS.CUSTOMER_VIEW },
+      { href: "/admin/partners", label: "B2B Partners", icon: Building2, permission: PERMISSIONS.PARTNER_VIEW },
       { href: "/admin/staff", label: "Staff", icon: ShieldCheck, permission: PERMISSIONS.STAFF_VIEW },
     ],
   },
@@ -75,7 +89,8 @@ function isActive(pathname: string, href: string) {
 
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { user, isLoading, isStaff, canAny } = useCurrentUser();
+  const { user, isLoading, isStaff, isSuspended, canAny, profileIssue } =
+    useCurrentUser();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const navGroupsWithItems = NAV_GROUPS.map((group) => {
@@ -88,10 +103,11 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   if (isLoading) {
     return (
-      <div className="flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center gap-3">
-        <Loader2 className="size-5 animate-spin text-muted-foreground" aria-hidden />
-        <p className="text-sm text-muted-foreground">Checking your access…</p>
-      </div>
+      <VisaLoader
+        fullscreen
+        label="Checking your access"
+        hint="Matching your account to its role and permissions."
+      />
     );
   }
 
@@ -115,7 +131,15 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       </Show>
 
       <Show when="signed-in">
-        {!isStaff ? (
+        {isSuspended ? (
+          <AccountBlockedState reason="suspended" />
+        ) : !user ? (
+          profileIssue === "deleted" ? (
+            <AccountBlockedState reason="deleted" />
+          ) : (
+            <AccountSetupState stalled={profileIssue !== null} />
+          )
+        ) : !isStaff ? (
           <div className="container-page flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center text-center">
             <h1 className="text-2xl font-semibold tracking-tight">Not authorised</h1>
             <p className="mt-2 max-w-md text-sm text-muted-foreground">
@@ -184,17 +208,17 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
             <div className="flex min-h-screen">
               {/* Desktop sidebar */}
-              <aside className="hidden w-64 shrink-0 border-r border-sidebar-border bg-sidebar lg:block">
-                <div className="sticky top-0 flex h-16 items-center gap-3 border-b border-sidebar-border px-5">
+              <aside className="hidden w-64 shrink-0 border-r border-sidebar-border bg-sidebar lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col">
+                <div className="flex h-16 shrink-0 items-center gap-3 border-b border-sidebar-border px-5">
                   <Logo size="md" href="/admin" />
                   <span className="rounded-full bg-sidebar-accent px-2 py-0.5 text-[11px] font-medium text-sidebar-foreground">
                     Admin
                   </span>
                 </div>
-                <nav className="scrollbar-thin max-h-[calc(100vh-4rem)] space-y-6 overflow-y-auto p-4">
+                <nav data-tour="admin-nav" className="scrollbar-thin min-h-0 flex-1 space-y-6 overflow-y-auto p-4">
                   <AdminNav groups={navGroupsWithItems} pathname={pathname} dark />
                 </nav>
-                <div className="border-t border-sidebar-border p-4">
+                <div className="shrink-0 border-t border-sidebar-border p-4">
                   <div className="flex items-center gap-3">
                     <UserButton
                       appearance={{ elements: { avatarBox: "size-8" } }}
@@ -233,6 +257,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 <main className="min-w-0 flex-1 p-4 lg:p-6">{children}</main>
               </div>
             </div>
+
+            <HelpAssistant surface="staff" />
           </div>
         )}
       </Show>
@@ -274,6 +300,7 @@ function AdminNav({
                 <Link
                   key={item.href}
                   href={item.href}
+                  data-tour={`admin-nav-${item.href.split("/").pop()}`}
                   aria-current={active ? "page" : undefined}
                   onClick={onNavigate}
                   className={cn(

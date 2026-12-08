@@ -7,18 +7,18 @@ import { useParams, useRouter } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import {
-  AlertCircle,
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
+  CalendarDays,
   CalendarRange,
   Check,
   CheckCircle2,
   CreditCard,
   FileText,
   History,
+  KeyRound,
   Loader2,
-  MapPin,
   Plane,
   Plus,
   Printer,
@@ -42,7 +42,6 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -63,6 +62,7 @@ import { PhoneField } from "@/components/shared/phone-field";
 import { FileDropzone } from "@/components/shared/file-dropzone";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { DetailSkeleton, ErrorState } from "@/components/shared/states";
+import { Confetti } from "@/components/shared/confetti";
 import { DocumentStatusBadge } from "@/components/shared/status-badge";
 import { useDocumentUpload } from "@/hooks/use-document-upload";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
@@ -72,98 +72,83 @@ import { computePricing, formatMoney } from "@/lib/helpers/pricing";
 import type { PriceBreakdown } from "@/lib/helpers/pricing";
 import { formatDate } from "@/lib/helpers/format";
 import { cn } from "@/lib/utils";
+import {
+  fieldLabel,
+  friendlyError,
+  isPreferredDateProblem,
+  parseIncompleteApplication,
+  pruneIncomplete,
+  type IncompleteApplication,
+} from "@/lib/helpers/error-messages";
+import {
+  ApplicantForm,
+  fromDateInput,
+  missingFor,
+  startOfToday,
+  toDateInput,
+} from "@/components/application/applicant-form";
+import { IncompleteChecklist } from "@/components/shared/incomplete-checklist";
+import { FieldError } from "@/components/shared/form-field";
+import { PortalCredentialsForm } from "@/components/booking/portal-credentials-form";
+import { AppointmentPreferencesForm } from "@/components/booking/appointment-preferences-form";
+import { ApplicationStatusBadge } from "@/components/shared/status-badge";
 
 /**
  * The booking wizard.
  *
- * Four steps, one decision each, with the price and the chosen service pinned
- * to the side of the page the whole way through. Everything the customer
- * types stays in local state until a step boundary, where one mutation writes
- * it — so a half-typed passport number never reaches the database, and a
- * refresh never silently drops a filled-in step.
+ * Six steps, one decision each, with the price and the chosen service pinned
+ * to the side of the page the whole way through. Appointment-portal login and
+ * preferred dates come first because they are what the booking is for.
+ * Everything the customer types on the trip step stays in local state until a
+ * step boundary, where one mutation writes it — so a half-typed passport
+ * number never reaches the database, and a refresh never silently drops a
+ * filled-in step.
  */
 
+/**
+ * The largest party the wizard will take, matching the clamp in
+ * `applications.createDraft` and `applications.saveDraftStep`. Anything above
+ * this is a group booking, which goes through the team rather than the form.
+ */
+const MAX_TRAVELLERS = 20;
+
+/** Named so a re-order cannot leave a stale numeric literal behind. */
+const STEP = {
+  CREDENTIALS: 1,
+  PREFERENCES: 2,
+  TRIP: 3,
+  TRAVELLERS: 4,
+  DOCUMENTS: 5,
+  REVIEW: 6,
+} as const;
+
 const STEPS = [
-  { id: 1, label: "Trip details", description: "Where and when you travel" },
-  { id: 2, label: "Travellers", description: "Passport and contact details" },
-  { id: 3, label: "Documents", description: "Uploads against the checklist" },
-  { id: 4, label: "Review & submit", description: "Confirm before sending" },
-];
-
-const GENDERS = [
-  { value: "male", label: "Male" },
-  { value: "female", label: "Female" },
-  { value: "other", label: "Other" },
-  { value: "prefer_not_to_say", label: "Prefer not to say" },
-];
-
-const MARITAL_STATUSES = [
-  { value: "single", label: "Single" },
-  { value: "married", label: "Married" },
-  { value: "divorced", label: "Divorced" },
-  { value: "widowed", label: "Widowed" },
+  {
+    id: STEP.CREDENTIALS,
+    label: "Appointment portal",
+    description: "Your login for the appointment site",
+  },
+  {
+    id: STEP.PREFERENCES,
+    label: "Appointment dates",
+    description: "Preferred and unavailable days",
+  },
+  { id: STEP.TRIP, label: "Trip details", description: "Where and when you travel" },
+  {
+    id: STEP.TRAVELLERS,
+    label: "Travellers",
+    description: "Passport and contact details",
+  },
+  {
+    id: STEP.DOCUMENTS,
+    label: "Documents",
+    description: "Uploads against the checklist",
+  },
+  { id: STEP.REVIEW, label: "Review & submit", description: "Confirm before sending" },
 ];
 
 function param(value: string | string[] | undefined): string {
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
-}
-
-function toDateInput(ms?: number): string {
-  if (!ms) return "";
-  const date = new Date(ms);
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 10);
-}
-
-function fromDateInput(value: string): number | undefined {
-  if (!value) return undefined;
-  const parsed = Date.parse(`${value}T00:00:00`);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function startOfToday(): Date {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
-}
-
-interface IncompleteDetails {
-  code: "INCOMPLETE_APPLICATION";
-  problems?: string[];
-  applicants?: Array<{ name: string; missingFields: string[] }>;
-  documents?: Array<{ label: string; applicantName?: string }>;
-}
-
-function readIncomplete(error: unknown): IncompleteDetails | null {
-  if (!error || typeof error !== "object" || !("data" in error)) return null;
-  const data = (error as { data?: unknown }).data;
-  if (!data || typeof data !== "object") return null;
-  const record = data as Record<string, unknown>;
-  if (record.code !== "INCOMPLETE_APPLICATION") return null;
-  return record as unknown as IncompleteDetails;
-}
-
-/** Human labels for the field names the server reports as missing. */
-const FIELD_LABELS: Record<string, string> = {
-  firstName: "First name",
-  lastName: "Last name",
-  middleName: "Middle name",
-  dateOfBirth: "Date of birth",
-  gender: "Gender",
-  nationality: "Nationality",
-  maritalStatus: "Marital status",
-  occupation: "Occupation",
-  email: "Email",
-  phone: "Phone",
-  passportNumber: "Passport number",
-  passportIssueDate: "Passport issue date",
-  passportExpiryDate: "Passport expiry date",
-  passportIssuingCountry: "Passport issuing country",
-  passportIssuingAuthority: "Issuing authority",
-  address: "Address",
-};
-
-function fieldLabel(key: string): string {
-  return FIELD_LABELS[key] ?? key;
 }
 
 type DraftData = FunctionReturnType<typeof api.applications.getDraft>;
@@ -172,24 +157,71 @@ export default function DraftWizardPage() {
   const applicationId = param(useParams().applicationId) as Id<"applications">;
   const router = useRouter();
   const draft = useQuery(api.applications.getDraft, { applicationId });
+  // Held here, not in the wizard: once the submit lands the draft query flips
+  // to "not a draft" and the wizard unmounts, but the confirmation must stay.
+  const [submittedRef, setSubmittedRef] = useState<string | null>(null);
 
   if (draft === undefined) return <DetailSkeleton />;
   if (draft === null) {
     return (
       <ErrorState
         title="Draft not found"
-        description="This application does not exist or you do not have access to it."
+        description="This booking does not exist or you do not have access to it."
+      />
+    );
+  }
+
+  if (submittedRef) {
+    const a = draft.application;
+    return (
+      <SubmittedScreen
+        applicationId={applicationId}
+        referenceId={submittedRef}
+        status={a.status}
+        customerName={a.customerName}
+        customerEmail={a.customerEmail}
+        customerPhone={a.customerPhone}
+        visaProductName={a.visaProductName}
+        destinationName={a.destinationName}
+        travellerCount={a.travellerCount}
+        preferredDates={a.appointment?.preferredDates ?? []}
       />
     );
   }
 
   if (!draft.application.isDraft) {
+    // Not an error — the customer finished this one. Landing back on the
+    // wizard usually means a stale tab or the back button, so the page points
+    // at the live application rather than scolding them.
     return (
-      <ErrorState
-        title="This application has already been submitted"
-        description="You can view its status and documents from your applications page."
-        onRetry={() => router.push(`/dashboard/applications/${applicationId}`)}
-      />
+      <div className="mx-auto flex max-w-md flex-col items-center py-16 text-center">
+        <span className="animate-success-pop flex size-14 items-center justify-center rounded-full bg-success-soft text-success">
+          <BadgeCheck className="size-7" aria-hidden strokeWidth={2.2} />
+        </span>
+        <h1 className="mt-5 text-2xl font-semibold tracking-tight">
+          This booking has already been submitted
+        </h1>
+        <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+          Nothing more to fill in. You can follow its status and manage its documents
+          from your bookings page.
+        </p>
+        <p className="mt-4 font-mono text-sm font-semibold tracking-tight">
+          {draft.application.referenceId}
+        </p>
+        <div className="mt-7 flex w-full flex-col gap-2 sm:flex-row-reverse">
+          <Button
+            size="lg"
+            className="sm:flex-1"
+            onClick={() => router.push(`/dashboard/applications/${applicationId}`)}
+          >
+            View my booking
+            <ArrowRight className="size-4" aria-hidden />
+          </Button>
+          <Button asChild variant="outline" size="lg" className="sm:flex-1">
+            <Link href="/dashboard/applications">All bookings</Link>
+          </Button>
+        </div>
+      </div>
     );
   }
 
@@ -198,6 +230,7 @@ export default function DraftWizardPage() {
       key={draft.application._id}
       applicationId={applicationId}
       draft={draft}
+      onSubmitted={setSubmittedRef}
     />
   );
 }
@@ -205,27 +238,34 @@ export default function DraftWizardPage() {
 function DraftWizard({
   applicationId,
   draft,
+  onSubmitted,
 }: {
   applicationId: Id<"applications">;
   draft: DraftData;
+  onSubmitted: (referenceId: string) => void;
 }) {
   const router = useRouter();
   const checklist = useQuery(api.documents.listByApplication, { applicationId });
+  // B2C: the application target resolves to the customer's own saved record,
+  // so this also reflects credentials saved for an earlier booking.
+  const credentials = useQuery(api.appointmentCredentials.getSummary, {
+    target: { kind: "application", applicationId },
+  });
+  const prefsDirtyRef = React.useRef(false);
   const saveStep = useMutation(api.applications.saveDraftStep);
   const submit = useMutation(api.applications.submit);
   const app = draft.application;
   const product = draft.product;
 
-  const [step, setStep] = useState(() => Math.max(1, Math.min(app.currentStep ?? 1, 4)));
+  const [step, setStep] = useState(() =>
+    Math.max(STEP.CREDENTIALS, Math.min(app.currentStep ?? 1, STEP.REVIEW)),
+  );
   // Stepping back must not lock the way forward through steps already seen.
   const [maxReached, setMaxReached] = useState(step);
   const [saving, setSaving] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [incomplete, setIncomplete] = useState<IncompleteDetails | null>(null);
-  const [submitted, setSubmitted] = useState<{
-    referenceId: string;
-    requiresPayment: boolean;
-  } | null>(null);
+  const [incomplete, setIncomplete] = useState<IncompleteApplication | null>(null);
+  const [termsTried, setTermsTried] = useState(false);
 
   const initialTrip = useMemo(
     () => ({
@@ -235,8 +275,6 @@ function DraftWizard({
       intendedArrivalDate: toDateInput(app.intendedArrivalDate),
       intendedDepartureDate: toDateInput(app.intendedDepartureDate),
       previousTravelHistory: app.previousTravelHistory ?? "",
-      hasPreviousVisaRejection: app.hasPreviousVisaRejection ?? false,
-      previousVisaRejectionNote: app.previousVisaRejectionNote ?? "",
       customerPhone: app.customerPhone ?? "",
     }),
     [
@@ -246,23 +284,47 @@ function DraftWizard({
       app.intendedArrivalDate,
       app.intendedDepartureDate,
       app.previousTravelHistory,
-      app.hasPreviousVisaRejection,
-      app.previousVisaRejectionNote,
       app.customerPhone,
     ],
   );
 
   const [trip, setTrip] = useState(initialTrip);
   const [termsAccepted, setTermsAccepted] = useState(app.termsAcceptedAt !== undefined);
+
+  // The refused-submit checklist, minus whatever has been fixed since.
+  const liveIncomplete = useMemo(() => {
+    if (!incomplete) return null;
+    const required = new Set(product?.requiredApplicantFields ?? []);
+    return pruneIncomplete(incomplete, {
+      travellers: draft.applicants.map((a) => ({
+        id: a._id,
+        missingKeys: missingFor(a, required),
+      })),
+      uploaded: draft.documents.map((d) => ({
+        documentKey: d.documentKey,
+        applicantId: d.applicantId,
+      })),
+      termsAccepted,
+      travellerCount: app.travellerCount,
+      hasPreferredDates: (app.appointment?.preferredDates.length ?? 0) > 0,
+    });
+  }, [
+    incomplete,
+    draft,
+    product,
+    termsAccepted,
+    app.travellerCount,
+    app.appointment?.preferredDates.length,
+  ]);
   const [dateError, setDateError] = useState<string | null>(null);
 
-  // Step 1 is the only step that buffers edits locally, so it is the only one
-  // that can hold unsaved work when the tab closes.
+  // The trip step buffers edits locally, so it can hold unsaved work when the
+  // tab closes. (The dates form guards itself.)
   const tripDirty = useMemo(
     () => JSON.stringify(trip) !== JSON.stringify(initialTrip),
     [trip, initialTrip],
   );
-  useUnsavedChanges(tripDirty && !submitted);
+  useUnsavedChanges(tripDirty);
 
   const requiredFields = useMemo(
     () => new Set(product?.requiredApplicantFields ?? []),
@@ -293,8 +355,6 @@ function DraftWizard({
       intendedArrivalDate: fromDateInput(trip.intendedArrivalDate),
       intendedDepartureDate: fromDateInput(trip.intendedDepartureDate),
       previousTravelHistory: trip.previousTravelHistory.trim() || undefined,
-      hasPreviousVisaRejection: trip.hasPreviousVisaRejection,
-      previousVisaRejectionNote: trip.previousVisaRejectionNote.trim() || undefined,
       customerPhone: trip.customerPhone.trim() || undefined,
     };
   }
@@ -305,6 +365,7 @@ function DraftWizard({
       const departure = Date.parse(`${trip.intendedDepartureDate}T00:00:00`);
       if (Number.isFinite(arrival) && Number.isFinite(departure) && departure < arrival) {
         setDateError("Your return date cannot be before your arrival date.");
+        requestAnimationFrame(() => document.getElementById("trip-arrival")?.focus());
         return false;
       }
     }
@@ -325,7 +386,7 @@ function DraftWizard({
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "Could not save your progress.",
+        friendlyError(error, "Could not save your progress."),
       );
     } finally {
       setSaving(false);
@@ -336,20 +397,58 @@ function DraftWizard({
     setSaving(true);
     try {
       await saveStep({ applicationId, step, patch: tripPatch() });
-      toast.success("Draft saved. Pick it up any time from your applications.");
+      toast.success("Draft saved. Pick it up any time from your bookings.");
       router.push("/dashboard/applications");
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "Could not save your progress.",
+        friendlyError(error, "Could not save your progress."),
       );
     } finally {
       setSaving(false);
     }
   }
 
-  async function goToStep(nextStep: number) {
-    // Moving away from step 1 must not lose what is in the buffer.
-    if (step === 1 && tripDirty) {
+  /**
+   * Change the party size from somewhere other than step 1.
+   *
+   * The travellers step needs this: someone who said "2" and then finds a
+   * fourth person is coming should not have to walk back a step to say so.
+   * It writes through `saveDraftStep`, which recomputes the price from the
+   * catalogue row — the count is a price input, so it can never be changed
+   * locally and left for the server to believe later.
+   */
+  async function setTravellerCount(next: number) {
+    const clamped = Math.max(1, Math.min(Math.floor(next), MAX_TRAVELLERS));
+    if (clamped === trip.travellerCount) return;
+
+    const previous = trip.travellerCount;
+    // Optimistic, so the price rail and the count move with the button rather
+    // than a round trip later; rolled back if the write fails.
+    setTrip((current) => ({ ...current, travellerCount: clamped }));
+    try {
+      await saveStep({ applicationId, patch: { travellerCount: clamped } });
+    } catch (error) {
+      setTrip((current) => ({ ...current, travellerCount: previous }));
+      toast.error(
+        friendlyError(error, "Could not update the number of travellers."),
+      );
+      throw error;
+    }
+  }
+
+  async function goToStep(nextStep: number, opts?: { discardDates?: boolean }) {
+    // Unsaved dates live in the dates form; leaving would drop them.
+    if (
+      step === STEP.PREFERENCES &&
+      nextStep !== step &&
+      prefsDirtyRef.current &&
+      !opts?.discardDates &&
+      !window.confirm("You have unsaved changes to your dates. Leave without saving?")
+    ) {
+      return;
+    }
+    // Moving away from the trip step must not lose what is in the buffer.
+    if (step === STEP.TRIP && tripDirty) {
       await saveTripDetails(nextStep);
       return;
     }
@@ -361,7 +460,7 @@ function DraftWizard({
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "Could not save your progress.",
+        friendlyError(error, "Could not save your progress."),
       );
     } finally {
       setSaving(false);
@@ -370,30 +469,36 @@ function DraftWizard({
 
   async function handleSubmit() {
     if (!termsAccepted) {
-      toast.error("Please accept the terms and conditions first.");
+      setTermsTried(true);
+      document.getElementById("terms")?.focus();
       return;
     }
     setSubmitting(true);
     setIncomplete(null);
     try {
       const result = await submit({ applicationId, acceptTerms: true });
-      setSubmitted({
-        referenceId: result.referenceId,
-        requiresPayment: result.requiresPayment,
-      });
+      onSubmitted(result.referenceId);
       return;
     } catch (error) {
-      const details = readIncomplete(error);
+      const details = parseIncompleteApplication(error);
       if (details) {
         setIncomplete(details);
-        if ((details.documents?.length ?? 0) > 0) setStep(3);
-        else if ((details.applicants?.length ?? 0) > 0) setStep(2);
-        else setStep(1);
+        const needsDates = details.problems.some(isPreferredDateProblem);
+        const otherProblems = details.problems.some((p) => !isPreferredDateProblem(p));
+        if (needsDates && details.travellers.length === 0 && !otherProblems) {
+          setStep(STEP.PREFERENCES);
+        } else if (details.travellers.length > 0 || otherProblems) {
+          setStep(STEP.TRAVELLERS);
+        } else if (details.documents.length > 0) {
+          setStep(STEP.DOCUMENTS);
+        } else {
+          setStep(needsDates ? STEP.PREFERENCES : STEP.TRIP);
+        }
         window.scrollTo({ top: 0, behavior: "smooth" });
         toast.error("A few things still need your attention.");
       } else {
         toast.error(
-          error instanceof Error ? error.message : "Could not submit the application.",
+          friendlyError(error, "Could not submit the booking."),
         );
       }
     } finally {
@@ -401,29 +506,15 @@ function DraftWizard({
     }
   }
 
-  if (submitted) {
-    return (
-      <SubmittedScreen
-        applicationId={applicationId}
-        referenceId={submitted.referenceId}
-        requiresPayment={submitted.requiresPayment}
-        visaProductName={app.visaProductName}
-        destinationName={app.destinationName}
-        travellerCount={app.travellerCount}
-        total={formatMoney(app.pricing.total, app.pricing.currency)}
-      />
-    );
-  }
-
   const busy = saving || submitting;
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Complete your application"
+        title="Complete your booking"
         description={`${app.referenceId} · ${app.visaProductName} · ${app.destinationName}`}
         breadcrumbs={[
-          { label: "Applications", href: "/dashboard/applications" },
+          { label: "Bookings", href: "/dashboard/applications" },
           { label: "Draft" },
         ]}
         actions={
@@ -449,46 +540,91 @@ function DraftWizard({
         />
       </div>
 
-      {incomplete && <IncompleteNotice details={incomplete} />}
+      {liveIncomplete && (
+        <IncompleteChecklist
+          info={liveIncomplete}
+          onFix={(target) => {
+            void goToStep(target === "travellers" ? STEP.TRAVELLERS : STEP.DOCUMENTS);
+          }}
+          onFixDates={() => {
+            void goToStep(STEP.PREFERENCES);
+          }}
+        />
+      )}
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0 space-y-6">
-          {step === 1 && (
-            <TripStep
-              trip={trip}
-              setTrip={setTrip}
-              dateError={dateError}
-              saving={saving}
-              onContinue={() => saveTripDetails(2)}
+          {step === STEP.CREDENTIALS && (
+            <CredentialsStep
+              applicationId={applicationId}
+              hasCredentials={credentials?.exists === true}
+              busy={busy}
+              onContinue={() => goToStep(STEP.PREFERENCES)}
             />
           )}
 
-          {step === 2 && (
+          {step === STEP.PREFERENCES && (
+            <PreferencesStep
+              applicationId={applicationId}
+              app={app}
+              busy={busy}
+              onBack={() => goToStep(STEP.CREDENTIALS)}
+              onDirtyChange={(dirty) => {
+                prefsDirtyRef.current = dirty;
+              }}
+              onSaved={() => {
+                prefsDirtyRef.current = false;
+                void goToStep(STEP.TRIP, { discardDates: true });
+              }}
+            />
+          )}
+
+          {step === STEP.TRIP && (
+            <TripStep
+              trip={trip}
+              setTrip={setTrip}
+              dateError={
+                dateError &&
+                trip.intendedArrivalDate &&
+                trip.intendedDepartureDate &&
+                trip.intendedDepartureDate < trip.intendedArrivalDate
+                  ? dateError
+                  : null
+              }
+              saving={saving}
+              onBack={() => goToStep(STEP.PREFERENCES)}
+              onContinue={() => saveTripDetails(STEP.TRAVELLERS)}
+            />
+          )}
+
+          {step === STEP.TRAVELLERS && (
             <TravellersStep
               applicationId={applicationId}
               applicants={draft.applicants}
               travellerCount={trip.travellerCount}
               requiredFields={requiredFields}
               busy={busy}
-              onBack={() => goToStep(1)}
-              onContinue={() => goToStep(3)}
+              onBack={() => goToStep(STEP.TRIP)}
+              onContinue={() => goToStep(STEP.DOCUMENTS)}
+              onTravellerCountChange={setTravellerCount}
             />
           )}
 
-          {step === 3 && (
+          {step === STEP.DOCUMENTS && (
             <DocumentsStep
               applicationId={applicationId}
               checklist={checklist}
               canUpload={checklist?.canUpload ?? true}
               busy={busy}
-              onBack={() => goToStep(2)}
-              onContinue={() => goToStep(4)}
+              onBack={() => goToStep(STEP.TRAVELLERS)}
+              onContinue={() => goToStep(STEP.REVIEW)}
             />
           )}
 
-          {step === 4 && (
+          {step === STEP.REVIEW && (
             <ReviewStep
               app={app}
+              credentials={credentials}
               trip={trip}
               applicants={draft.applicants}
               requiredFields={requiredFields}
@@ -496,6 +632,7 @@ function DraftWizard({
               pricing={livePricing}
               termsAccepted={termsAccepted}
               setTermsAccepted={setTermsAccepted}
+              termsError={termsTried && !termsAccepted}
               submitting={submitting}
               busy={busy}
               onEdit={(target) => goToStep(target)}
@@ -517,7 +654,7 @@ function DraftWizard({
             processingTimeMaxDays={product?.processingTimeMaxDays}
             processingTimeNote={product?.processingTimeNote}
             isDemoContent={product?.isDemoContent}
-            footnote="Fees are re-checked against the catalogue on our server when you submit. Payment is a separate, secure step."
+            footnote="Fees are re-checked against the catalogue on our server when you submit. You pay only after your appointment date is confirmed."
           />
         </div>
       </div>
@@ -563,61 +700,6 @@ function SaveStatus({
   );
 }
 
-function IncompleteNotice({ details }: { details: IncompleteDetails }) {
-  return (
-    <div
-      role="alert"
-      className="animate-fade-up rounded-2xl border border-warning/30 bg-warning-soft p-5"
-    >
-      <div className="flex items-start gap-3">
-        <AlertCircle className="mt-0.5 size-5 shrink-0 text-warning" aria-hidden />
-        <div className="min-w-0 space-y-3 text-sm">
-          <p className="font-semibold text-foreground">
-            A few things still need your attention
-          </p>
-
-          {details.problems && details.problems.length > 0 && (
-            <ul className="list-inside list-disc space-y-1 text-muted-foreground">
-              {details.problems.map((problem) => (
-                <li key={problem}>{problem}</li>
-              ))}
-            </ul>
-          )}
-
-          {details.applicants && details.applicants.length > 0 && (
-            <div>
-              <p className="font-medium text-foreground">Missing traveller details</p>
-              <ul className="mt-1 space-y-1 text-muted-foreground">
-                {details.applicants.map((applicant) => (
-                  <li key={applicant.name}>
-                    <span className="font-medium text-foreground">{applicant.name}</span>
-                    {" — "}
-                    {applicant.missingFields.map(fieldLabel).join(", ")}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {details.documents && details.documents.length > 0 && (
-            <div>
-              <p className="font-medium text-foreground">Missing documents</p>
-              <ul className="mt-1 list-inside list-disc space-y-1 text-muted-foreground">
-                {details.documents.map((document) => (
-                  <li key={`${document.label}-${document.applicantName ?? ""}`}>
-                    {document.label}
-                    {document.applicantName ? ` — ${document.applicantName}` : ""}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 /** Footer shared by every step so Back/Continue never move between steps. */
 function StepFooter({
   onBack,
@@ -625,12 +707,15 @@ function StepFooter({
   continueLabel = "Save and continue",
   busy,
   continueIcon,
+  continueDisabled = false,
 }: {
   onBack?: () => void;
   onContinue: () => void;
   continueLabel?: string;
   busy: boolean;
   continueIcon?: React.ReactNode;
+  /** Blocks Continue without showing the busy spinner. */
+  continueDisabled?: boolean;
 }) {
   return (
     <div className="flex flex-col-reverse gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
@@ -642,7 +727,12 @@ function StepFooter({
       ) : (
         <span />
       )}
-      <Button onClick={onContinue} disabled={busy} size="lg" className="sm:min-w-44">
+      <Button
+        onClick={onContinue}
+        disabled={busy || continueDisabled}
+        size="lg"
+        className="sm:min-w-44"
+      >
         {busy ? (
           <Loader2 className="size-4 animate-spin" aria-hidden />
         ) : (
@@ -656,7 +746,109 @@ function StepFooter({
 }
 
 /* -------------------------------------------------------------------------- */
-/*                               step 1 — trip                                */
+/*                       step 1 — appointment portal login                    */
+/* -------------------------------------------------------------------------- */
+
+function CredentialsStep({
+  applicationId,
+  hasCredentials,
+  busy,
+  onContinue,
+}: {
+  applicationId: Id<"applications">;
+  hasCredentials: boolean;
+  busy: boolean;
+  onContinue: () => void;
+}) {
+  return (
+    <Card className="animate-fade-up gap-0 py-0">
+      <div className="space-y-6 p-6 sm:p-7">
+        <FormSection
+          icon={KeyRound}
+          title="Appointment portal login"
+          description="We book your appointment date on the official appointment website, so we need your login for it."
+        >
+          <PortalCredentialsForm target={{ kind: "application", applicationId }} />
+        </FormSection>
+
+        {!hasCredentials && (
+          <p className="text-xs text-muted-foreground">
+            Save your login to continue. We cannot book an appointment without it.
+          </p>
+        )}
+
+        <StepFooter
+          onContinue={onContinue}
+          busy={busy}
+          continueDisabled={!hasCredentials}
+          continueLabel="Continue"
+        />
+      </div>
+    </Card>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                         step 2 — appointment dates                         */
+/* -------------------------------------------------------------------------- */
+
+function PreferencesStep({
+  applicationId,
+  app,
+  busy,
+  onBack,
+  onDirtyChange,
+  onSaved,
+}: {
+  applicationId: Id<"applications">;
+  app: NonNullable<DraftData>["application"];
+  busy: boolean;
+  onBack: () => void;
+  onDirtyChange: (dirty: boolean) => void;
+  onSaved: () => void;
+}) {
+  const setPreferences = useMutation(api.appointments.setAppointmentPreferences);
+
+  return (
+    <Card className="animate-fade-up gap-0 py-0">
+      <div className="space-y-6 p-6 sm:p-7">
+        <FormSection
+          icon={CalendarDays}
+          title="Appointment dates"
+          description="Pick the days you would like your appointment, and any days you cannot do. A preferred date is not a confirmed appointment. We confirm one and let you know."
+        >
+          <AppointmentPreferencesForm
+            initial={{
+              preferredDates: app.appointment?.preferredDates ?? [],
+              unavailableDates: app.appointment?.unavailableDates ?? [],
+              hasPreviousVisaRejection: app.hasPreviousVisaRejection,
+              previousVisaRejectionNote: app.previousVisaRejectionNote,
+            }}
+            confirmedDate={
+              app.appointment?.status === "confirmed"
+                ? app.appointment.confirmedDate
+                : undefined
+            }
+            locked={app.appointment?.status === "confirmed"}
+            saveLabel="Save and continue"
+            onSave={(values) => setPreferences({ applicationId, ...values })}
+            onSaved={onSaved}
+            onDirtyChange={onDirtyChange}
+            secondaryAction={
+              <Button variant="ghost" onClick={onBack} disabled={busy}>
+                <ArrowLeft className="size-4" aria-hidden />
+                Back
+              </Button>
+            }
+          />
+        </FormSection>
+      </div>
+    </Card>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                            step 3 — trip details                           */
 /* -------------------------------------------------------------------------- */
 
 interface TripState {
@@ -666,8 +858,6 @@ interface TripState {
   intendedArrivalDate: string;
   intendedDepartureDate: string;
   previousTravelHistory: string;
-  hasPreviousVisaRejection: boolean;
-  previousVisaRejectionNote: string;
   customerPhone: string;
 }
 
@@ -676,12 +866,14 @@ function TripStep({
   setTrip,
   dateError,
   saving,
+  onBack,
   onContinue,
 }: {
   trip: TripState;
   setTrip: React.Dispatch<React.SetStateAction<TripState>>;
   dateError: string | null;
   saving: boolean;
+  onBack: () => void;
   onContinue: () => void;
 }) {
   const purposeId = React.useId();
@@ -697,13 +889,13 @@ function TripStep({
         <FormSection
           icon={Plane}
           title="Your trip"
-          description="The basics we need to price the application and prepare your file."
+          description="The basics we need to price the booking and prepare your file."
         >
           <FieldGrid>
             <Field
               label="Number of travellers"
               required
-              hint="Add each traveller in the next step. The total updates with this count."
+              hint="Add each traveller in the next step, where you can also add one more. The total updates with this count."
             >
               <TravellerCounter
                 value={trip.travellerCount}
@@ -757,8 +949,13 @@ function TripStep({
           description="Approximate dates are fine — tell us if they change later."
         >
           <FieldGrid>
-            <Field label="Intended arrival" error={dateError ?? undefined}>
+            <Field
+              label="Intended arrival"
+              htmlFor="trip-arrival"
+              error={dateError ?? undefined}
+            >
               <DateField
+                id="trip-arrival"
                 value={trip.intendedArrivalDate}
                 onChange={(value) => set("intendedArrivalDate", value)}
                 minDate={today}
@@ -800,46 +997,10 @@ function TripStep({
               />
             </Field>
 
-            <div className="rounded-xl border border-border bg-surface p-4">
-              <div className="flex items-start gap-3">
-                <Checkbox
-                  id="rejected"
-                  checked={trip.hasPreviousVisaRejection}
-                  onCheckedChange={(value) =>
-                    set("hasPreviousVisaRejection", value === true)
-                  }
-                  className="mt-0.5"
-                />
-                <div className="space-y-0.5">
-                  <Label htmlFor="rejected" className="text-[13px] font-medium">
-                    I have had a visa refused before
-                  </Label>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    Declaring a refusal now avoids delays later. It does not disqualify
-                    your application.
-                  </p>
-                </div>
-              </div>
-
-              {trip.hasPreviousVisaRejection && (
-                <div className="mt-4 animate-fade-up">
-                  <Field label="What happened?" hint="Which country, roughly when, and the reason given.">
-                    <Textarea
-                      rows={2}
-                      value={trip.previousVisaRejectionNote}
-                      onChange={(event) =>
-                        set("previousVisaRejectionNote", event.target.value)
-                      }
-                      placeholder="Schengen visa refused in 2023 — insufficient funds shown."
-                    />
-                  </Field>
-                </div>
-              )}
-            </div>
           </div>
         </FormSection>
 
-        <StepFooter onContinue={onContinue} busy={saving} />
+        <StepFooter onBack={onBack} onContinue={onContinue} busy={saving} />
       </div>
     </Card>
   );
@@ -854,7 +1015,8 @@ function TravellerCounter({
   onChange: (value: number) => void;
   id?: string;
 }) {
-  const clamp = (next: number) => Math.max(1, Math.min(20, next));
+  const clamp = (next: number) =>
+    Math.max(1, Math.min(MAX_TRAVELLERS, next));
 
   return (
     <div className="flex h-10 w-full items-center justify-between rounded-lg border border-input bg-card px-1.5 shadow-xs focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/20">
@@ -874,7 +1036,7 @@ function TravellerCounter({
         id={id}
         type="number"
         min={1}
-        max={20}
+        max={MAX_TRAVELLERS}
         value={value}
         aria-label="Number of travellers"
         onChange={(event) => onChange(clamp(Number(event.target.value) || 1))}
@@ -885,7 +1047,7 @@ function TravellerCounter({
         variant="ghost"
         size="icon-sm"
         aria-label="Add a traveller"
-        disabled={value >= 20}
+        disabled={value >= MAX_TRAVELLERS}
         onClick={() => onChange(clamp(value + 1))}
       >
         <span aria-hidden className="text-base leading-none">
@@ -900,102 +1062,6 @@ function TravellerCounter({
 /*                            step 2 — travellers                             */
 /* -------------------------------------------------------------------------- */
 
-interface ApplicantDraft {
-  firstName: string;
-  middleName: string;
-  lastName: string;
-  dateOfBirth: string;
-  gender: string;
-  nationality: string;
-  maritalStatus: string;
-  occupation: string;
-  email: string;
-  phone: string;
-  passportNumber: string;
-  passportIssueDate: string;
-  passportExpiryDate: string;
-  passportIssuingCountry: string;
-  passportIssuingAuthority: string;
-  line1: string;
-  line2: string;
-  city: string;
-  state: string;
-  postalCode: string;
-  country: string;
-}
-
-const EMPTY_APPLICANT: ApplicantDraft = {
-  firstName: "",
-  middleName: "",
-  lastName: "",
-  dateOfBirth: "",
-  gender: "",
-  nationality: "",
-  maritalStatus: "",
-  occupation: "",
-  email: "",
-  phone: "",
-  passportNumber: "",
-  passportIssueDate: "",
-  passportExpiryDate: "",
-  passportIssuingCountry: "",
-  passportIssuingAuthority: "",
-  line1: "",
-  line2: "",
-  city: "",
-  state: "",
-  postalCode: "",
-  country: "India",
-};
-
-function applicantToDraft(applicant: Doc<"applicants">): ApplicantDraft {
-  return {
-    firstName: applicant.firstName,
-    middleName: applicant.middleName ?? "",
-    lastName: applicant.lastName,
-    dateOfBirth: toDateInput(applicant.dateOfBirth),
-    gender: applicant.gender ?? "",
-    nationality: applicant.nationality ?? "",
-    maritalStatus: applicant.maritalStatus ?? "",
-    occupation: applicant.occupation ?? "",
-    email: applicant.email ?? "",
-    phone: applicant.phone ?? "",
-    passportNumber: applicant.passportNumber ?? "",
-    passportIssueDate: toDateInput(applicant.passportIssueDate),
-    passportExpiryDate: toDateInput(applicant.passportExpiryDate),
-    passportIssuingCountry: applicant.passportIssuingCountry ?? "",
-    passportIssuingAuthority: applicant.passportIssuingAuthority ?? "",
-    line1: applicant.address?.line1 ?? "",
-    line2: applicant.address?.line2 ?? "",
-    city: applicant.address?.city ?? "",
-    state: applicant.address?.state ?? "",
-    postalCode: applicant.address?.postalCode ?? "",
-    country: applicant.address?.country ?? "India",
-  };
-}
-
-/**
- * The same completeness rule the server applies at submit, run locally so a
- * traveller shows "3 details missing" long before the submit button is
- * pressed. The server remains the authority.
- */
-function missingFor(
-  applicant: Doc<"applicants">,
-  requiredFields: Set<string>,
-): string[] {
-  const fields = new Set<string>(["firstName", "lastName", ...requiredFields]);
-  const missing: string[] = [];
-  for (const field of fields) {
-    const value = (applicant as unknown as Record<string, unknown>)[field];
-    if (value === undefined || value === null) {
-      missing.push(field);
-      continue;
-    }
-    if (typeof value === "string" && value.trim() === "") missing.push(field);
-  }
-  return missing;
-}
-
 function TravellersStep({
   applicationId,
   applicants,
@@ -1004,6 +1070,7 @@ function TravellersStep({
   busy,
   onBack,
   onContinue,
+  onTravellerCountChange,
 }: {
   applicationId: Id<"applications">;
   applicants: Doc<"applicants">[];
@@ -1012,6 +1079,7 @@ function TravellersStep({
   busy: boolean;
   onBack: () => void;
   onContinue: () => void;
+  onTravellerCountChange: (next: number) => Promise<void>;
 }) {
   const removeApplicant = useMutation(api.applicants.remove);
   const [adding, setAdding] = useState(applicants.length === 0);
@@ -1019,18 +1087,75 @@ function TravellersStep({
     applicants.length === 0 ? "new" : `applicant-${applicants[0]._id}`,
   );
   const [removing, setRemoving] = useState<Id<"applicants"> | null>(null);
+  const [resizing, setResizing] = useState(false);
+  /**
+   * Whether the open "new traveller" form is the reason the party grew.
+   *
+   * Pressing "Add another traveller" raises the count — and so the price —
+   * before the form is filled in. If that form is then cancelled, the raise
+   * has to come back off, or the customer is quoted for a traveller who was
+   * never entered.
+   */
+  const [raisedForAdd, setRaisedForAdd] = useState(false);
 
-  const canAdd = applicants.length < travellerCount;
+  /** Spare slots already paid for by the count declared on step 1. */
   const remaining = travellerCount - applicants.length;
+  const full = remaining <= 0;
+  const atCeiling = travellerCount >= MAX_TRAVELLERS && full;
+
+  /**
+   * Add a traveller, growing the party if it is already full.
+   *
+   * The count is no longer a ceiling the customer has to go back a step to
+   * raise. A family that booked for two and then brought the grandparents
+   * presses this twice; the price follows, because the count is written
+   * through the server, which reprices from the catalogue row.
+   */
+  async function handleAdd() {
+    let raised = false;
+    if (full) {
+      if (travellerCount >= MAX_TRAVELLERS) return;
+      setResizing(true);
+      try {
+        await onTravellerCountChange(travellerCount + 1);
+        raised = true;
+      } catch {
+        return; // The parent has already explained the failure.
+      } finally {
+        setResizing(false);
+      }
+    }
+    setRaisedForAdd(raised);
+    setAdding(true);
+    setOpen("new");
+  }
+
+  /** Close the new-traveller form, undoing the raise it was opened with. */
+  async function handleCancelAdd() {
+    setAdding(false);
+    if (!raisedForAdd) return;
+    setRaisedForAdd(false);
+    await onTravellerCountChange(travellerCount - 1).catch(() => {
+      // Already reported, and the count stays where the server has it.
+    });
+  }
 
   async function handleRemove(applicantId: Id<"applicants">) {
     setRemoving(applicantId);
     try {
       await removeApplicant({ applicationId, applicantId });
+      // If the list was the thing setting the party size, it keeps setting
+      // it — otherwise someone who added a fourth traveller by mistake would
+      // be billed for four until they walked back to step 1. A count the
+      // customer declared and has not yet filled is left alone: that is
+      // still what they told us.
+      if (full && travellerCount > 1) {
+        await onTravellerCountChange(applicants.length - 1);
+      }
       toast.success("Traveller removed.");
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "Could not remove this traveller.",
+        friendlyError(error, "Could not remove this traveller."),
       );
     } finally {
       setRemoving(null);
@@ -1065,7 +1190,7 @@ function TravellersStep({
             <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground">
               Add at least one traveller to continue. You can add the rest later.
             </p>
-            <Button className="mt-5" onClick={() => setAdding(true)}>
+            <Button className="mt-5" onClick={handleAdd} disabled={resizing}>
               <Plus className="size-4" aria-hidden />
               Add traveller
             </Button>
@@ -1134,7 +1259,7 @@ function TravellersStep({
                         !applicant.isPrimary && (
                           <ConfirmDialog
                             title="Remove this traveller?"
-                            description={`${name || "This traveller"} and any documents uploaded for them will be removed from the application.`}
+                            description={`${name || "This traveller"} and any documents uploaded for them will be removed from the booking.`}
                             confirmLabel="Remove traveller"
                             destructive
                             onConfirm={() => handleRemove(applicant._id)}
@@ -1175,9 +1300,13 @@ function TravellersStep({
                   <ApplicantForm
                     applicationId={applicationId}
                     requiredFields={requiredFields}
-                    onSaved={() => setAdding(false)}
+                    onSaved={() => {
+                      setAdding(false);
+                      // The raise is now backed by a real traveller.
+                      setRaisedForAdd(false);
+                    }}
                     footer={
-                      <Button type="button" variant="ghost" onClick={() => setAdding(false)}>
+                      <Button type="button" variant="ghost" onClick={handleCancelAdd}>
                         Cancel
                       </Button>
                     }
@@ -1188,21 +1317,33 @@ function TravellersStep({
           </Accordion>
         )}
 
-        {!adding && canAdd && applicants.length > 0 && (
+        {!adding && applicants.length > 0 && (
           <div className="flex flex-wrap items-center gap-3">
-            <Button
-              variant="outline"
-              onClick={() => {
-                setAdding(true);
-                setOpen("new");
-              }}
-            >
-              <Plus className="size-4" aria-hidden />
-              Add traveller
+            <Button variant="outline" onClick={handleAdd} disabled={resizing || atCeiling}>
+              {resizing ? (
+                <Loader2 className="size-4 animate-spin" aria-hidden />
+              ) : (
+                <Plus className="size-4" aria-hidden />
+              )}
+              Add another traveller
             </Button>
             <p className="text-xs text-muted-foreground">
-              {remaining} more {remaining === 1 ? "traveller" : "travellers"} to add
-              before you can submit.
+              {atCeiling ? (
+                <>
+                  {MAX_TRAVELLERS} travellers is the most this form takes — talk
+                  to our team for a larger group.
+                </>
+              ) : remaining > 0 ? (
+                <>
+                  {remaining} more {remaining === 1 ? "traveller" : "travellers"} to
+                  add before you can submit.
+                </>
+              ) : (
+                <>
+                  Everyone on this booking is listed. Adding another updates
+                  the total.
+                </>
+              )}
             </p>
           </div>
         )}
@@ -1210,377 +1351,6 @@ function TravellersStep({
         <StepFooter onBack={onBack} onContinue={onContinue} busy={busy} />
       </div>
     </Card>
-  );
-}
-
-function ApplicantForm({
-  applicationId,
-  applicant,
-  requiredFields,
-  missing,
-  onSaved,
-  footer,
-}: {
-  applicationId: Id<"applications">;
-  applicant?: Doc<"applicants">;
-  requiredFields: Set<string>;
-  missing?: string[];
-  onSaved?: () => void;
-  footer?: React.ReactNode;
-}) {
-  const upsert = useMutation(api.applicants.upsert);
-  const initial = useMemo(
-    () => (applicant ? applicantToDraft(applicant) : EMPTY_APPLICANT),
-    [applicant],
-  );
-  const [values, setValues] = useState<ApplicantDraft>(initial);
-  const [saving, setSaving] = useState(false);
-  const [dirty, setDirty] = useState(false);
-
-  const genderId = React.useId();
-  const maritalId = React.useId();
-  const today = startOfToday();
-
-  // Another device (or a staff edit) can change the row underneath an open
-  // form. Adopt the new values during render — never in an effect, which
-  // would paint the stale form first — and only when nothing local is at risk.
-  const [syncedFrom, setSyncedFrom] = useState(initial);
-  if (!dirty && syncedFrom !== initial) {
-    setSyncedFrom(initial);
-    setValues(initial);
-  }
-
-  function set<K extends keyof ApplicantDraft>(key: K, value: ApplicantDraft[K]) {
-    setDirty(true);
-    setValues((current) => ({ ...current, [key]: value }));
-  }
-
-  const missingSet = new Set(missing ?? []);
-  const isRequired = (key: string) => requiredFields.has(key);
-
-  async function handleSave(event: React.FormEvent) {
-    event.preventDefault();
-    setSaving(true);
-    try {
-      await upsert({
-        applicationId,
-        applicantId: applicant?._id,
-        data: {
-          firstName: values.firstName.trim(),
-          middleName: values.middleName.trim() || undefined,
-          lastName: values.lastName.trim(),
-          dateOfBirth: fromDateInput(values.dateOfBirth),
-          gender:
-            values.gender === "male" ||
-            values.gender === "female" ||
-            values.gender === "other" ||
-            values.gender === "prefer_not_to_say"
-              ? values.gender
-              : undefined,
-          nationality: values.nationality.trim() || undefined,
-          maritalStatus: values.maritalStatus.trim() || undefined,
-          occupation: values.occupation.trim() || undefined,
-          email: values.email.trim() || undefined,
-          phone: values.phone.trim() || undefined,
-          address: values.line1.trim()
-            ? {
-                line1: values.line1.trim(),
-                line2: values.line2.trim() || undefined,
-                city: values.city.trim(),
-                state: values.state.trim() || undefined,
-                postalCode: values.postalCode.trim() || undefined,
-                country: values.country.trim() || "India",
-              }
-            : undefined,
-          passportNumber: values.passportNumber.trim() || undefined,
-          passportIssueDate: fromDateInput(values.passportIssueDate),
-          passportExpiryDate: fromDateInput(values.passportExpiryDate),
-          passportIssuingCountry: values.passportIssuingCountry.trim() || undefined,
-          passportIssuingAuthority:
-            values.passportIssuingAuthority.trim() || undefined,
-        },
-      });
-      setDirty(false);
-      toast.success(applicant ? "Traveller updated." : "Traveller added.");
-      onSaved?.();
-      if (!applicant) setValues(EMPTY_APPLICANT);
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Could not save this traveller.",
-      );
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  /** Flags a field the server has already told us is missing. */
-  const flag = (key: string) =>
-    missingSet.has(key) ? "Required for this visa" : undefined;
-
-  return (
-    <form onSubmit={handleSave} className="space-y-7">
-      <FormSection icon={User} title="Personal details">
-        <FieldGrid>
-          <Field label="First name" required error={flag("firstName")}>
-            <Input
-              value={values.firstName}
-              onChange={(e) => set("firstName", e.target.value)}
-              autoComplete="given-name"
-              required
-            />
-          </Field>
-          <Field label="Last name" required error={flag("lastName")}>
-            <Input
-              value={values.lastName}
-              onChange={(e) => set("lastName", e.target.value)}
-              autoComplete="family-name"
-              required
-            />
-          </Field>
-          <Field label="Middle name" hint="Only if printed in the passport.">
-            <Input
-              value={values.middleName}
-              onChange={(e) => set("middleName", e.target.value)}
-              autoComplete="additional-name"
-            />
-          </Field>
-          <Field
-            label="Date of birth"
-            required={isRequired("dateOfBirth")}
-            error={flag("dateOfBirth")}
-          >
-            <DateField
-              value={values.dateOfBirth}
-              onChange={(value) => set("dateOfBirth", value)}
-              maxDate={today}
-              placeholder="Select date of birth"
-            />
-          </Field>
-          <Field
-            label="Gender"
-            required={isRequired("gender")}
-            htmlFor={genderId}
-            error={flag("gender")}
-          >
-            <Select
-              value={values.gender || undefined}
-              onValueChange={(value) => set("gender", value)}
-            >
-              <SelectTrigger id={genderId} className="h-10 w-full">
-                <SelectValue placeholder="Select…" />
-              </SelectTrigger>
-              <SelectContent>
-                {GENDERS.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field
-            label="Nationality"
-            required={isRequired("nationality")}
-            error={flag("nationality")}
-          >
-            <CountrySelect
-              value={values.nationality}
-              onChange={(value) => set("nationality", value)}
-              placeholder="Select nationality"
-            />
-          </Field>
-          <Field
-            label="Marital status"
-            required={isRequired("maritalStatus")}
-            htmlFor={maritalId}
-            error={flag("maritalStatus")}
-          >
-            <Select
-              value={values.maritalStatus || undefined}
-              onValueChange={(value) => set("maritalStatus", value)}
-            >
-              <SelectTrigger id={maritalId} className="h-10 w-full">
-                <SelectValue placeholder="Select…" />
-              </SelectTrigger>
-              <SelectContent>
-                {MARITAL_STATUSES.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field
-            label="Occupation"
-            required={isRequired("occupation")}
-            error={flag("occupation")}
-          >
-            <Input
-              value={values.occupation}
-              onChange={(e) => set("occupation", e.target.value)}
-              placeholder="Software engineer"
-            />
-          </Field>
-          <Field label="Email" required={isRequired("email")} error={flag("email")}>
-            <Input
-              type="email"
-              value={values.email}
-              onChange={(e) => set("email", e.target.value)}
-              autoComplete="email"
-              placeholder="name@example.com"
-            />
-          </Field>
-          <Field label="Phone" required={isRequired("phone")} error={flag("phone")}>
-            <PhoneField
-              value={values.phone}
-              onChange={(value) => set("phone", value)}
-            />
-          </Field>
-        </FieldGrid>
-      </FormSection>
-
-      <Separator />
-
-      <FormSection
-        icon={BadgeCheck}
-        title="Passport"
-        description="Copy these exactly from the passport data page."
-      >
-        <FieldGrid>
-          <Field
-            label="Passport number"
-            required={isRequired("passportNumber")}
-            error={flag("passportNumber")}
-          >
-            <Input
-              value={values.passportNumber}
-              onChange={(e) => set("passportNumber", e.target.value.toUpperCase())}
-              className="uppercase"
-              placeholder="A1234567"
-            />
-          </Field>
-          <Field
-            label="Issuing country"
-            required={isRequired("passportIssuingCountry")}
-            error={flag("passportIssuingCountry")}
-          >
-            <CountrySelect
-              value={values.passportIssuingCountry}
-              onChange={(value) => set("passportIssuingCountry", value)}
-              placeholder="Select issuing country"
-            />
-          </Field>
-          <Field
-            label="Issue date"
-            required={isRequired("passportIssueDate")}
-            error={flag("passportIssueDate")}
-          >
-            <DateField
-              value={values.passportIssueDate}
-              onChange={(value) => set("passportIssueDate", value)}
-              maxDate={today}
-              placeholder="Select issue date"
-            />
-          </Field>
-          <Field
-            label="Expiry date"
-            required={isRequired("passportExpiryDate")}
-            error={flag("passportExpiryDate")}
-            hint="Most consulates want at least six months left."
-          >
-            <DateField
-              value={values.passportExpiryDate}
-              onChange={(value) => set("passportExpiryDate", value)}
-              placeholder="Select expiry date"
-            />
-          </Field>
-          <Field label="Issuing authority">
-            <Input
-              value={values.passportIssuingAuthority}
-              onChange={(e) => set("passportIssuingAuthority", e.target.value)}
-              placeholder="Mumbai"
-            />
-          </Field>
-        </FieldGrid>
-      </FormSection>
-
-      <Separator />
-
-      <FormSection
-        icon={MapPin}
-        title="Residential address"
-        required={isRequired("address")}
-        description={
-          isRequired("address")
-            ? "Required for this visa."
-            : "Optional, but it speeds up document verification."
-        }
-      >
-        <FieldGrid>
-          <Field label="Address line 1" className="sm:col-span-2" error={flag("address")}>
-            <Input
-              value={values.line1}
-              onChange={(e) => set("line1", e.target.value)}
-              autoComplete="address-line1"
-              placeholder="Flat 402, Sea Breeze Apartments"
-            />
-          </Field>
-          <Field label="Address line 2" className="sm:col-span-2">
-            <Input
-              value={values.line2}
-              onChange={(e) => set("line2", e.target.value)}
-              autoComplete="address-line2"
-              placeholder="Linking Road, Khar West"
-            />
-          </Field>
-          <Field label="City">
-            <Input
-              value={values.city}
-              onChange={(e) => set("city", e.target.value)}
-              autoComplete="address-level2"
-              placeholder="Mumbai"
-            />
-          </Field>
-          <Field label="State">
-            <Input
-              value={values.state}
-              onChange={(e) => set("state", e.target.value)}
-              autoComplete="address-level1"
-              placeholder="Maharashtra"
-            />
-          </Field>
-          <Field label="Postal code">
-            <Input
-              value={values.postalCode}
-              onChange={(e) => set("postalCode", e.target.value)}
-              autoComplete="postal-code"
-              inputMode="numeric"
-              placeholder="400052"
-            />
-          </Field>
-          <Field label="Country">
-            <CountrySelect
-              value={values.country}
-              onChange={(value) => set("country", value)}
-              placeholder="Select country"
-            />
-          </Field>
-        </FieldGrid>
-      </FormSection>
-
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-5">
-        {footer}
-        <Button type="submit" disabled={saving || (!dirty && Boolean(applicant))}>
-          {saving ? (
-            <Loader2 className="size-4 animate-spin" aria-hidden />
-          ) : (
-            <Save className="size-4" aria-hidden />
-          )}
-          {applicant ? (dirty ? "Save changes" : "Saved") : "Add traveller"}
-        </Button>
-      </div>
-    </form>
   );
 }
 
@@ -1778,7 +1548,7 @@ function DocumentsStep({
 
         {!canUpload && (
           <p className="rounded-xl border border-warning/30 bg-warning-soft px-4 py-3 text-sm text-foreground">
-            This application is no longer accepting uploads. Contact the VisaDrive team
+            This booking is no longer accepting uploads. Contact the VisaDrive team
             if you need to send a document.
           </p>
         )}
@@ -1795,6 +1565,7 @@ function DocumentsStep({
 
 function ReviewStep({
   app,
+  credentials,
   trip,
   applicants,
   requiredFields,
@@ -1802,12 +1573,14 @@ function ReviewStep({
   pricing,
   termsAccepted,
   setTermsAccepted,
+  termsError,
   submitting,
   busy,
   onEdit,
   onSubmit,
 }: {
   app: NonNullable<DraftData>["application"];
+  credentials: FunctionReturnType<typeof api.appointmentCredentials.getSummary> | undefined;
   trip: TripState;
   applicants: Doc<"applicants">[];
   requiredFields: Set<string>;
@@ -1815,6 +1588,7 @@ function ReviewStep({
   pricing: PriceBreakdown;
   termsAccepted: boolean;
   setTermsAccepted: (value: boolean) => void;
+  termsError: boolean;
   submitting: boolean;
   busy: boolean;
   onEdit: (step: number) => void;
@@ -1834,15 +1608,106 @@ function ReviewStep({
   const blockers =
     travellersShort || travellersMissing.length > 0 || mandatoryMissing.length > 0;
 
+  const preferredDates = app.appointment?.preferredDates ?? [];
+  const unavailableDates = app.appointment?.unavailableDates ?? [];
+
   return (
     <div className="animate-fade-up space-y-6">
+      <Card className="gap-0 py-0">
+        <div className="space-y-5 p-6 sm:p-7">
+          <FormSection
+            icon={KeyRound}
+            title="Appointment portal login"
+            aside={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onEdit(STEP.CREDENTIALS)}
+                disabled={busy}
+              >
+                Edit
+              </Button>
+            }
+          >
+            {credentials?.exists ? (
+              <dl className="grid gap-4 sm:grid-cols-2">
+                <Summary label="Login ID" value={credentials.loginIdHint ?? "Saved"} />
+                <Summary label="Password and security answers" value="Saved, hidden" />
+              </dl>
+            ) : (
+              <p className="text-sm text-warning">
+                No appointment portal login saved yet.
+              </p>
+            )}
+          </FormSection>
+        </div>
+      </Card>
+
+      <Card className="gap-0 py-0">
+        <div className="space-y-5 p-6 sm:p-7">
+          <FormSection
+            icon={CalendarDays}
+            title="Appointment dates"
+            aside={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onEdit(STEP.PREFERENCES)}
+                disabled={busy}
+              >
+                Edit
+              </Button>
+            }
+          >
+            <dl className="grid gap-4 sm:grid-cols-2">
+              <Summary
+                label="Preferred dates"
+                value={
+                  preferredDates.length > 0
+                    ? preferredDates.map((d) => formatDate(d)).join(", ")
+                    : "None chosen yet"
+                }
+              />
+              <Summary
+                label="Unavailable dates"
+                value={
+                  unavailableDates.length > 0
+                    ? unavailableDates.map((d) => formatDate(d)).join(", ")
+                    : "None"
+                }
+              />
+              <Summary
+                label="Previous visa refusal"
+                value={
+                  app.hasPreviousVisaRejection === undefined
+                    ? "Not answered"
+                    : app.hasPreviousVisaRejection
+                      ? `Yes${app.previousVisaRejectionNote ? `: ${app.previousVisaRejectionNote}` : ""}`
+                      : "No"
+                }
+              />
+            </dl>
+            {preferredDates.length === 0 && (
+              <p className="mt-3 text-xs text-warning">
+                Choose at least one preferred date before you submit.
+              </p>
+            )}
+          </FormSection>
+        </div>
+      </Card>
+
       <Card className="gap-0 py-0">
         <div className="space-y-6 p-6 sm:p-7">
           <FormSection
             icon={Plane}
             title="Trip details"
             aside={
-              <Button variant="ghost" size="sm" onClick={() => onEdit(1)} disabled={busy}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onEdit(STEP.TRIP)}
+                disabled={busy}
+              >
                 Edit
               </Button>
             }
@@ -1868,10 +1733,6 @@ function ReviewStep({
                     : "Not provided"
                 }
               />
-              <Summary
-                label="Previous refusal"
-                value={trip.hasPreviousVisaRejection ? "Declared" : "None declared"}
-              />
             </dl>
           </FormSection>
         </div>
@@ -1884,7 +1745,7 @@ function ReviewStep({
             title="Travellers"
             description={`${applicants.length} of ${trip.travellerCount} added`}
             aside={
-              <Button variant="ghost" size="sm" onClick={() => onEdit(2)} disabled={busy}>
+              <Button variant="ghost" size="sm" onClick={() => onEdit(STEP.TRAVELLERS)} disabled={busy}>
                 Edit
               </Button>
             }
@@ -1925,7 +1786,7 @@ function ReviewStep({
           {travellersShort && (
             <p className="text-xs text-warning">
               You selected {trip.travellerCount} travellers but added{" "}
-              {applicants.length}. Add the rest, or reduce the count in step one.
+              {applicants.length}. Add the rest, or reduce the count in trip details.
             </p>
           )}
         </div>
@@ -1942,7 +1803,7 @@ function ReviewStep({
                 : `${mandatory.length - mandatoryMissing.length} of ${mandatory.length} required documents uploaded`
             }
             aside={
-              <Button variant="ghost" size="sm" onClick={() => onEdit(3)} disabled={busy}>
+              <Button variant="ghost" size="sm" onClick={() => onEdit(STEP.DOCUMENTS)} disabled={busy}>
                 Edit
               </Button>
             }
@@ -1967,6 +1828,11 @@ function ReviewStep({
       <Card className="gap-0 py-0">
         <div className="space-y-5 p-6 sm:p-7">
           <FormSection icon={CreditCard} title="What you will pay" />
+
+          <p className="text-sm text-muted-foreground">
+            Nothing is charged now. Payment opens after your appointment date is
+            confirmed.
+          </p>
 
           <dl className="space-y-2.5 text-sm">
             <ReviewLine
@@ -2003,6 +1869,8 @@ function ReviewStep({
               id="terms"
               checked={termsAccepted}
               onCheckedChange={(value) => setTermsAccepted(value === true)}
+              aria-invalid={termsError ? true : undefined}
+              aria-describedby={termsError ? "terms-error" : undefined}
               className="mt-0.5"
             />
             <div className="space-y-0.5">
@@ -2011,7 +1879,7 @@ function ReviewStep({
               </Label>
               <p className="text-xs leading-relaxed text-muted-foreground">
                 You confirm the information provided is accurate and authorise VisaDrive
-                to process this application. Read our{" "}
+                to process this booking. Read our{" "}
                 <Link href="/terms" className="underline underline-offset-2 hover:text-foreground">
                   terms
                 </Link>{" "}
@@ -2024,6 +1892,13 @@ function ReviewStep({
             </div>
           </div>
 
+          <FieldError
+            id="terms"
+            message={
+              termsError ? "Please accept the terms and conditions to submit." : undefined
+            }
+          />
+
           {blockers && (
             <p className="text-xs text-muted-foreground">
               You can still submit — we will check everything and come back to you if
@@ -2032,7 +1907,7 @@ function ReviewStep({
           )}
 
           <div className="flex flex-col-reverse gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
-            <Button variant="ghost" onClick={() => onEdit(3)} disabled={busy}>
+            <Button variant="ghost" onClick={() => onEdit(STEP.DOCUMENTS)} disabled={busy}>
               <ArrowLeft className="size-4" aria-hidden />
               Back
             </Button>
@@ -2040,14 +1915,14 @@ function ReviewStep({
               size="lg"
               className="sm:min-w-52"
               onClick={onSubmit}
-              disabled={submitting || !termsAccepted}
+              disabled={submitting}
             >
               {submitting ? (
                 <Loader2 className="size-4 animate-spin" aria-hidden />
               ) : (
                 <Send className="size-4" aria-hidden />
               )}
-              {submitting ? "Submitting…" : "Submit application"}
+              {submitting ? "Submitting…" : "Submit booking"}
             </Button>
           </div>
         </div>
@@ -2081,49 +1956,60 @@ function ReviewLine({ label, value }: { label: string; value: string }) {
 function SubmittedScreen({
   applicationId,
   referenceId,
-  requiresPayment,
+  status,
+  customerName,
+  customerEmail,
+  customerPhone,
   visaProductName,
   destinationName,
   travellerCount,
-  total,
+  preferredDates,
 }: {
   applicationId: Id<"applications">;
   referenceId: string;
-  requiresPayment: boolean;
+  status: Doc<"applications">["status"];
+  customerName: string;
+  customerEmail: string;
+  customerPhone?: string;
   visaProductName: string;
   destinationName: string;
   travellerCount: number;
-  total: string;
+  preferredDates: number[];
 }) {
+  const firstName = customerName.trim().split(/\s+/)[0] ?? "";
   const nextSteps = [
     {
-      title: requiresPayment ? "Complete your payment" : "We start the review",
-      body: requiresPayment
-        ? "Your application is held until payment clears. It takes under a minute."
-        : "A visa specialist checks your details and documents against the consulate's requirements.",
+      title: "We confirm your appointment date",
+      body: "We check your preferred dates against what is available and confirm one. A preferred date is not a confirmed appointment.",
     },
     {
-      title: "We verify your documents",
-      body: "If anything needs replacing you will get a notification here with exactly what to change.",
+      title: "Payment opens after confirmation",
+      body: "You pay once your date is confirmed. We will notify you, and the pay button appears on your booking.",
     },
     {
       title: "Track every status change",
-      body: "Your application timeline updates as we lodge, follow up and return your passport.",
+      body: "Your booking timeline updates as we lodge, follow up and return your passport.",
     },
   ];
 
   return (
     <div className="mx-auto max-w-2xl space-y-6 py-4">
+      <Confetti />
+
       <div className="flex flex-col items-center text-center">
         <span className="animate-success-pop flex size-16 items-center justify-center rounded-full bg-success-soft text-success">
           <Check className="size-8" aria-hidden strokeWidth={2.5} />
         </span>
-        <h1 className="mt-5 text-3xl font-semibold tracking-tight">
-          Application submitted
+        <p className="animate-fade-up mt-5 text-eyebrow text-success">
+          Booking submitted
+        </p>
+        <h1 className="animate-fade-up mt-2 text-3xl font-semibold tracking-tight text-balance">
+          {firstName ? `Thank you, ${firstName}!` : "Thank you!"}
         </h1>
-        <p className="mt-2 max-w-md text-muted-foreground">
-          We have everything we need to begin. Keep your reference handy — it identifies
-          this application in every message from us.
+        <p className="animate-fade-up mt-2.5 max-w-md leading-relaxed text-muted-foreground">
+          Pending appointment confirmation. We will notify you when your date is
+          confirmed, and payment opens then. Keep your reference handy, it identifies
+          this booking in every message from us.
         </p>
       </div>
 
@@ -2135,15 +2021,18 @@ function SubmittedScreen({
               {referenceId}
             </p>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => window.print()}
-            className="print:hidden"
-          >
-            <Printer className="size-4" aria-hidden />
-            Print
-          </Button>
+          <div className="flex items-center gap-3">
+            <ApplicationStatusBadge status={status} audience="customer" />
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => window.print()}
+              className="print:hidden"
+            >
+              <Printer className="size-4" aria-hidden />
+              Print
+            </Button>
+          </div>
         </div>
 
         <dl className="grid gap-4 p-5 sm:grid-cols-2">
@@ -2153,7 +2042,17 @@ function SubmittedScreen({
             label="Travellers"
             value={`${travellerCount} ${travellerCount === 1 ? "traveller" : "travellers"}`}
           />
-          <Summary label="Total" value={total} />
+          <Summary
+            label="Preferred appointment dates"
+            value={
+              preferredDates.length > 0
+                ? preferredDates.map((d) => formatDate(d)).join(", ")
+                : "None chosen"
+            }
+          />
+          <Summary label="Name" value={customerName} />
+          <Summary label="Email" value={customerEmail} />
+          {customerPhone && <Summary label="Phone" value={customerPhone} />}
         </dl>
       </Card>
 
@@ -2181,20 +2080,12 @@ function SubmittedScreen({
       </Card>
 
       <div className="flex flex-col gap-2 pb-4 sm:flex-row-reverse print:hidden">
-        {requiresPayment ? (
-          <Button asChild size="lg" className="sm:flex-1">
-            <Link href={`/checkout/${applicationId}`}>
-              Continue to secure payment
-              <ArrowRight className="size-4" aria-hidden />
-            </Link>
-          </Button>
-        ) : (
-          <Button asChild size="lg" className="sm:flex-1">
-            <Link href={`/dashboard/applications/${applicationId}`}>
-              View my application
-            </Link>
-          </Button>
-        )}
+        <Button asChild size="lg" className="sm:flex-1">
+          <Link href={`/dashboard/applications/${applicationId}`}>
+            View my booking
+            <ArrowRight className="size-4" aria-hidden />
+          </Link>
+        </Button>
         <Button asChild variant="outline" size="lg" className="sm:flex-1">
           <Link href="/dashboard">Back to dashboard</Link>
         </Button>

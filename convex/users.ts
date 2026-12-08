@@ -77,6 +77,37 @@ async function decorate(ctx: QueryCtx | MutationCtx, user: Doc<"users">) {
 }
 
 /**
+ * The partners that hold this person as one of their customers. Bounded and
+ * indexed (`partnerCustomers.by_userId`). Partner names are only filled in for
+ * staff who may see partners; everyone else still learns that the person is a
+ * B2B customer, which the customer directory needs for its Type column.
+ */
+async function partnerLinksForUser(
+  ctx: QueryCtx,
+  userId: Id<"users">,
+  includeNames: boolean,
+) {
+  const rows = await ctx.db
+    .query("partnerCustomers")
+    .withIndex("by_userId", (q) => q.eq("userId", userId))
+    .take(10);
+
+  return await Promise.all(
+    rows.map(async (row) => {
+      const partner = includeNames ? await ctx.db.get(row.partnerId) : null;
+      return {
+        partnerCustomerId: row._id,
+        partnerId: includeNames ? row.partnerId : null,
+        partnerName: partner?.agencyName ?? null,
+        reference: includeNames ? (row.reference ?? null) : null,
+        bookingCount: row.bookingCount,
+        isArchived: row.isArchived,
+      };
+    }),
+  );
+}
+
+/**
  * Allocate the next free employee code. `staffProfiles` is an operational
  * table of tens of rows, so a scan is cheaper than maintaining a counter; the
  * uniqueness loop covers manually edited or imported codes.
@@ -215,38 +246,45 @@ export const listCustomers = query({
     sort: v.optional(v.union(v.literal("newest"), v.literal("oldest"))),
   },
   handler: async (ctx, args) => {
-    await requirePermission(ctx, PERMISSIONS.CUSTOMER_VIEW);
+    const staff = await requirePermission(ctx, PERMISSIONS.CUSTOMER_VIEW);
 
     const term = args.search?.trim();
     const status = args.status;
-
-    if (term) {
-      return await ctx.db
-        .query("users")
-        .withSearchIndex("search_users", (q) => {
-          const base = q.search("fullName", term).eq("role", "customer");
-          return status ? base.eq("status", status) : base;
-        })
-        .paginate(args.paginationOpts);
-    }
-
     const order = args.sort === "oldest" ? "asc" : "desc";
 
-    if (status) {
-      return await ctx.db
-        .query("users")
-        .withIndex("by_status_role", (q) =>
-          q.eq("status", status).eq("role", "customer"),
-        )
-        .order(order)
-        .paginate(args.paginationOpts);
-    }
+    const result = term
+      ? await ctx.db
+          .query("users")
+          .withSearchIndex("search_users", (q) => {
+            const base = q.search("fullName", term).eq("role", "customer");
+            return status ? base.eq("status", status) : base;
+          })
+          .paginate(args.paginationOpts)
+      : status
+        ? await ctx.db
+            .query("users")
+            .withIndex("by_status_role", (q) =>
+              q.eq("status", status).eq("role", "customer"),
+            )
+            .order(order)
+            .paginate(args.paginationOpts)
+        : await ctx.db
+            .query("users")
+            .withIndex("by_role", (q) => q.eq("role", "customer"))
+            .order(order)
+            .paginate(args.paginationOpts);
 
-    return await ctx.db
-      .query("users")
-      .withIndex("by_role", (q) => q.eq("role", "customer"))
-      .order(order)
-      .paginate(args.paginationOpts);
+    // B2C and B2B customers share this table; the partnerCustomers join says
+    // which are also held by an agency. One bounded indexed read per row.
+    const includeNames = staff.permissions.has(PERMISSIONS.PARTNER_VIEW);
+    const page = await Promise.all(
+      result.page.map(async (user) => ({
+        ...user,
+        partnerLinks: await partnerLinksForUser(ctx, user._id, includeNames),
+      })),
+    );
+
+    return { ...result, page };
   },
 });
 
@@ -254,7 +292,7 @@ export const listCustomers = query({
 export const customerProfile = query({
   args: { userId: v.id("users") },
   handler: async (ctx, args) => {
-    await requirePermission(ctx, PERMISSIONS.CUSTOMER_VIEW);
+    const staff = await requirePermission(ctx, PERMISSIONS.CUSTOMER_VIEW);
 
     const user = await ctx.db.get(args.userId);
     if (!user) return null;
@@ -288,8 +326,31 @@ export const customerProfile = query({
     const totalPaid = paid.reduce((sum, p) => sum + p.amount, 0);
     const totalRefunded = payments.reduce((sum, p) => sum + p.refundedAmount, 0);
 
+    const documents = await ctx.db
+      .query("documents")
+      .withIndex("by_userId", (q) => q.eq("userId", user._id))
+      .take(500);
+
+    // The frozen partner margin is commercial data: strip it unless the caller
+    // holds `partner:pricing`, exactly as the application views do.
+    const canSeeCommercials = staff.permissions.has(PERMISSIONS.PARTNER_PRICING);
+    const redact = (app: Doc<"applications">) => {
+      if (canSeeCommercials) return app;
+      const { partnerMargin: _omit, ...rest } = app;
+      void _omit;
+      return rest;
+    };
+    const partnerLinks = await partnerLinksForUser(
+      ctx,
+      user._id,
+      staff.permissions.has(PERMISSIONS.PARTNER_VIEW),
+    );
+
     return {
       user: await decorate(ctx, user),
+      partnerLinks,
+      bookings: applications.slice(0, 50).map(redact),
+      documentCount: documents.length,
       counts: {
         applications: user.applicationCount,
         drafts: applications.filter((a) => a.isDraft).length,
@@ -305,7 +366,7 @@ export const customerProfile = query({
         net: totalPaid - totalRefunded,
       },
       statusCounts,
-      recentApplications: applications.slice(0, 10),
+      recentApplications: applications.slice(0, 10).map(redact),
       recentPayments: payments.slice(0, 10),
       recentConversations: conversations.slice(0, 10),
     };
@@ -398,6 +459,154 @@ export const updateProfile = mutation({
     }
 
     await ctx.db.patch(user._id, patch);
+    return null;
+  },
+});
+
+/** Ids are front-end constants, so the column is capped rather than enumerated. */
+const TOUR_ID_LIMIT = 40;
+const MAX_DISMISSED_TOURS = 20;
+
+/**
+ * "I have seen this walkthrough."
+ *
+ * Self-only, unaudited and deliberately trivial: it records a UI preference,
+ * not a consequential change. It lives on the user row instead of in
+ * `localStorage` so the tour does not reintroduce itself on the next device —
+ * an operations team that uses three machines would otherwise meet it daily.
+ */
+export const markTourSeen = mutation({
+  args: { tourId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const user = await requireUser(ctx);
+    const tourId = args.tourId.trim().slice(0, TOUR_ID_LIMIT);
+    if (!tourId) return null;
+
+    const seen = user.dismissedTours ?? [];
+    if (seen.includes(tourId)) return null;
+
+    await ctx.db.patch(user._id, {
+      // Newest last, oldest evicted: an unbounded array on a hot row is how a
+      // harmless preference turns into a document-size failure.
+      dismissedTours: [...seen, tourId].slice(-MAX_DISMISSED_TOURS),
+    });
+    return null;
+  },
+});
+
+/** Lets someone replay a walkthrough they dismissed. */
+export const resetTour = mutation({
+  args: { tourId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const user = await requireUser(ctx);
+    const seen = user.dismissedTours ?? [];
+    const next = seen.filter((id) => id !== args.tourId);
+    if (next.length !== seen.length) {
+      await ctx.db.patch(user._id, { dismissedTours: next });
+    }
+    return null;
+  },
+});
+
+/**
+ * Staff correcting a customer's contact details.
+ *
+ * Narrow on purpose. Name, phone and the two opt-ins are things the office
+ * fixes over the phone every week; `email`, `role` and `status` are not here
+ * because the first belongs to Clerk (it is the identity this row is keyed to)
+ * and the other two have their own audited mutations.
+ *
+ * The name is snapshotted onto the customer's applications so the CRM table
+ * and the admin search do not need a join, so a corrected spelling has to be
+ * pushed into those rows too — otherwise the fix is invisible everywhere the
+ * team actually looks.
+ */
+export const updateCustomer = mutation({
+  args: {
+    userId: v.id("users"),
+    fullName: v.optional(v.string()),
+    phone: v.optional(v.string()),
+    marketingOptIn: v.optional(v.boolean()),
+    whatsappOptIn: v.optional(v.boolean()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const staff = await requirePermission(ctx, PERMISSIONS.CUSTOMER_EDIT);
+
+    const target = await ctx.db.get(args.userId);
+    if (!target) authError("NOT_FOUND", "That user no longer exists.");
+
+    // Colleagues' records are managed from the staff screens, which carry the
+    // rank guards. `customer:edit` is not a way around them.
+    if (isStaffRole(target.role)) {
+      throw new ConvexError({
+        code: "VALIDATION",
+        message: "Use the staff screens to edit a colleague's details.",
+      });
+    }
+
+    const patch: Partial<Doc<"users">> = {};
+
+    if (args.fullName !== undefined) {
+      const name = args.fullName.trim();
+      if (name.length < 2) {
+        throw new ConvexError({
+          code: "VALIDATION",
+          message: "Enter the customer's full name.",
+        });
+      }
+      patch.fullName = name;
+    }
+    if (args.phone !== undefined) {
+      patch.phone = args.phone.trim() || undefined;
+    }
+    if (args.marketingOptIn !== undefined) {
+      patch.marketingOptIn = args.marketingOptIn;
+    }
+    if (args.whatsappOptIn !== undefined) {
+      patch.whatsappOptIn = args.whatsappOptIn;
+    }
+
+    if (Object.keys(patch).length === 0) return null;
+
+    const { before, after } = diffFields(
+      target as unknown as Record<string, unknown>,
+      patch as Record<string, unknown>,
+    );
+
+    await ctx.db.patch(target._id, patch);
+
+    // Bounded by `.take`: a prolific customer must not blow the write limit.
+    if (patch.fullName !== undefined || patch.phone !== undefined) {
+      const applications = await ctx.db
+        .query("applications")
+        .withIndex("by_userId", (q) => q.eq("userId", target._id))
+        .order("desc")
+        .take(100);
+
+      for (const application of applications) {
+        await ctx.db.patch(application._id, {
+          ...(patch.fullName !== undefined
+            ? { customerName: patch.fullName }
+            : {}),
+          ...(patch.phone !== undefined ? { customerPhone: patch.phone } : {}),
+          updatedAt: Date.now(),
+        });
+      }
+    }
+
+    await recordAudit(ctx, {
+      actor: staff.user,
+      action: AUDIT_ACTIONS.CUSTOMER_UPDATED,
+      entityType: "user",
+      entityId: target._id,
+      summary: `Updated ${target.fullName}'s contact details`,
+      before,
+      after,
+    });
+
     return null;
   },
 });
@@ -617,6 +826,28 @@ export const inviteStaff = mutation({
     let wasPromotion = false;
 
     if (existing) {
+      // Re-inviting an address that already has an account is a role change,
+      // so it carries the same two guards `setRole` does. Without them this
+      // is a one-call demotion of anybody — including the owner — by anyone
+      // holding `staff:manage`.
+      if (!allowed.includes(existing.role as UserRole)) {
+        authError(
+          "FORBIDDEN",
+          "You cannot change the role of a user who outranks you.",
+        );
+      }
+      if (
+        existing.role === "super_admin" &&
+        args.role !== "super_admin" &&
+        (await activeSuperAdminCount(ctx)) <= 1
+      ) {
+        throw new ConvexError({
+          code: "LAST_SUPER_ADMIN",
+          message:
+            "This is the only active super admin. Promote someone else before changing this role.",
+        });
+      }
+
       wasPromotion = true;
       await ctx.db.patch(existing._id, {
         role: args.role,
@@ -684,6 +915,55 @@ export const updateStaffProfile = mutation({
       });
     }
 
+    // A super admin's profile is only editable by another super admin. An
+    // admin holds `staff:manage`, but letting them flip `isActive` on the
+    // owner's profile would be a lockout by a different door than
+    // `deactivateStaff`, which already refuses it.
+    if (target.role === "super_admin" && staff.role !== "super_admin") {
+      authError(
+        "FORBIDDEN",
+        "Only a super admin can edit another super admin's staff profile.",
+      );
+    }
+
+    // `extraPermissions` is free-form text on the way in, so it is checked
+    // against the catalogue — and against what the actor actually holds. A
+    // grant you cannot make yourself is not one you can hand to someone else,
+    // which is what keeps `staff:manage` from being a route to `staff:assign_role`.
+    const known = new Set<string>(Object.values(PERMISSIONS));
+    for (const list of [args.extraPermissions, args.revokedPermissions]) {
+      for (const permission of list ?? []) {
+        if (!known.has(permission)) {
+          throw new ConvexError({
+            code: "VALIDATION",
+            message: `"${permission}" is not a known permission.`,
+          });
+        }
+      }
+    }
+    for (const permission of args.extraPermissions ?? []) {
+      if (!staff.permissions.has(permission)) {
+        authError(
+          "FORBIDDEN",
+          `You cannot grant "${permission}" because you do not hold it yourself.`,
+        );
+      }
+    }
+
+    // Deactivating through the profile editor must not strand the deployment
+    // any more than `deactivateStaff` may.
+    if (
+      args.isActive === false &&
+      target.role === "super_admin" &&
+      (await activeSuperAdminCount(ctx)) <= 1
+    ) {
+      throw new ConvexError({
+        code: "LAST_SUPER_ADMIN",
+        message:
+          "This is the only active super admin and cannot be deactivated.",
+      });
+    }
+
     const profile = await loadStaffProfile(ctx, target._id);
     if (!profile) {
       authError("NOT_FOUND", "That staff member has no profile yet.");
@@ -721,6 +1001,72 @@ export const updateStaffProfile = mutation({
       summary: `Updated the staff profile for ${target.fullName}`,
       before,
       after,
+    });
+
+    return null;
+  },
+});
+
+/**
+ * Attach a freshly provisioned Clerk account to an invited colleague's row.
+ *
+ * `inviteStaff` parks a new colleague on a `pending:<email>` sentinel. When an
+ * operator creates the Clerk account for them (rather than waiting for the
+ * person to sign up themselves) this closes the loop immediately, so the role
+ * is live at first sign-in without depending on the webhook or on matching by
+ * email.
+ *
+ * Deliberately narrow: it only ever rewrites a `pending:` placeholder, and
+ * only onto a Clerk id nobody else holds. Without those two guards a
+ * `staff:manage` holder could repoint any colleague's row at an account they
+ * control, which is account takeover with extra steps.
+ */
+export const linkClerkAccount = mutation({
+  args: { userId: v.id("users"), clerkId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const staff = await requirePermission(ctx, PERMISSIONS.STAFF_MANAGE);
+
+    const clerkId = args.clerkId.trim();
+    if (clerkId.length === 0 || clerkId.startsWith("pending:")) {
+      throw new ConvexError({
+        code: "VALIDATION",
+        message: "That is not a usable Clerk account id.",
+      });
+    }
+
+    const target = await ctx.db.get(args.userId);
+    if (!target) authError("NOT_FOUND", "That user no longer exists.");
+
+    if (!target.clerkId.startsWith("pending:")) {
+      throw new ConvexError({
+        code: "ALREADY_LINKED",
+        message:
+          "That colleague already has a sign-in linked. Ask them to use it, or reset the password from Clerk.",
+      });
+    }
+
+    const clash = await ctx.db
+      .query("users")
+      .withIndex("by_clerkId", (q) => q.eq("clerkId", clerkId))
+      .unique();
+    if (clash) {
+      throw new ConvexError({
+        code: "CONFLICT",
+        message: "That sign-in is already attached to another VisaDrive user.",
+      });
+    }
+
+    await ctx.db.patch(target._id, { clerkId, emailVerified: true });
+
+    await recordAudit(ctx, {
+      actor: staff.user,
+      action: "staff.sign_in_linked",
+      entityType: "staff",
+      entityId: target._id,
+      summary: `Linked a sign-in to ${target.fullName} (${target.email})`,
+      before: { clerkId: target.clerkId },
+      after: { clerkId },
     });
 
     return null;
@@ -785,6 +1131,116 @@ export const deactivateStaff = mutation({
  * for email / name / avatar / verification only. Role and status live in
  * Convex, so an update event never downgrades a role an admin set here.
  */
+interface ClerkIdentityFields {
+  clerkId: string;
+  email: string;
+  fullName: string;
+  avatarUrl?: string;
+  phone?: string;
+  emailVerified?: boolean;
+}
+
+/**
+ * The one write path from Clerk identity into the `users` table.
+ *
+ * Shared by the webhook and by `syncFromClerk` so a delayed webhook and a
+ * self-heal cannot diverge: both link an invited placeholder by email, both
+ * respect a role an admin set, both revive a soft-deleted row.
+ */
+async function applyClerkIdentity(
+  ctx: MutationCtx,
+  args: ClerkIdentityFields,
+): Promise<Id<"users"> | null> {
+  const email = normaliseEmail(args.email);
+  const fullName = args.fullName.trim() || email.split("@")[0];
+
+  const identityPatch = {
+    email,
+    fullName,
+    avatarUrl: args.avatarUrl,
+    emailVerified: args.emailVerified ?? false,
+    ...(args.phone ? { phone: args.phone } : {}),
+  };
+
+  const byClerkId = await ctx.db
+    .query("users")
+    .withIndex("by_clerkId", (q) => q.eq("clerkId", args.clerkId))
+    .unique();
+
+  if (byClerkId) {
+    await ctx.db.patch(byClerkId._id, {
+      ...identityPatch,
+      // A Clerk account re-created under the same id un-deletes the profile;
+      // a suspension set in Convex is deliberately left alone.
+      ...(byClerkId.status === "deleted" ? { status: "active" as const } : {}),
+    });
+    return byClerkId._id;
+  }
+
+  // An invited colleague signing in for the first time: link the placeholder
+  // row (which already carries the role we granted) to their Clerk account.
+  //
+  // Taking over an existing row by email is the single most valuable move an
+  // attacker can make here — it inherits that row's role, its applications and
+  // its documents. So it is only done when Clerk says the address is verified.
+  // An unverified claim gets nothing at all: no link, and no second row on the
+  // same address that a later verification could not tell apart. The caller
+  // sees "still setting up" and the next sync, once they have confirmed the
+  // inbox, succeeds.
+  const byEmail = await ctx.db
+    .query("users")
+    .withIndex("by_email", (q) => q.eq("email", email))
+    .first();
+
+  if (byEmail) {
+    if (args.emailVerified !== true) {
+      console.warn(
+        "[users] refused to link an unverified identity to an existing email",
+        args.clerkId,
+      );
+      return null;
+    }
+    await ctx.db.patch(byEmail._id, {
+      ...identityPatch,
+      clerkId: args.clerkId,
+      ...(byEmail.status === "deleted" ? { status: "active" as const } : {}),
+    });
+    return byEmail._id;
+  }
+
+  // Bootstrap: the first operator is named by a deployment env var so a
+  // fresh deployment has somebody who can grant roles.
+  const seedEmail = normaliseEmail(process.env.SEED_SUPER_ADMIN_EMAIL ?? "");
+  const isSeedSuperAdmin = seedEmail.length > 0 && seedEmail === email;
+
+  const userId = await ctx.db.insert("users", {
+    clerkId: args.clerkId,
+    ...identityPatch,
+    role: isSeedSuperAdmin ? "super_admin" : "customer",
+    status: "active",
+    applicationCount: 0,
+    createdAt: Date.now(),
+  });
+
+  if (isSeedSuperAdmin) {
+    await ensureStaffProfile(ctx, userId, {
+      designation: "Founder",
+      department: "Management",
+    });
+  } else {
+    await ctx.scheduler.runAfter(0, notificationsDispatch, {
+      userId,
+      type: NOTIFICATION_TYPES.USER_REGISTERED,
+      title: "Welcome to VisaDrive",
+      body: "Your account is ready. Pick a destination to start your visa application.",
+      link: "/destinations",
+      dedupeKey: dedupeKeys.userRegistered(userId),
+    });
+  }
+
+  return userId;
+}
+
 export const upsertFromClerk = internalMutation({
   args: {
     clerkId: v.string(),
@@ -794,81 +1250,74 @@ export const upsertFromClerk = internalMutation({
     phone: v.optional(v.string()),
     emailVerified: v.optional(v.boolean()),
   },
-  returns: v.id("users"),
-  handler: async (ctx, args) => {
-    const email = normaliseEmail(args.email);
-    const fullName = args.fullName.trim() || email.split("@")[0];
+  // `null` when the event could not be applied safely — today that means an
+  // unverified address that already belongs to somebody else.
+  returns: v.union(v.id("users"), v.null()),
+  handler: async (ctx, args) => await applyClerkIdentity(ctx, args),
+});
 
-    const identityPatch = {
-      email,
-      fullName,
-      avatarUrl: args.avatarUrl,
-      emailVerified: args.emailVerified ?? false,
-      ...(args.phone ? { phone: args.phone } : {}),
-    };
+/**
+ * Self-heal the profile from the caller's own Clerk identity.
+ *
+ * Clerk's `user.created` webhook is normally what creates the row, but it can
+ * be delayed, retried, or missing in a fresh deployment - and until it lands
+ * every protected query fails with `NO_PROFILE`. The signed JWT already proves
+ * who the caller is, so they can be created here instead of staring at an
+ * error.
+ *
+ * Identity fields come from the verified token, never from the client: an
+ * attacker cannot claim an arbitrary email and inherit an invited staff role.
+ * Returns `null` when the token carries no email (nothing safe to key a row
+ * on) - the UI then keeps showing its "setting up" state.
+ */
+export const syncFromClerk = mutation({
+  args: {},
+  returns: v.object({
+    status: v.union(
+      v.literal("ready"),
+      v.literal("incomplete"),
+      v.literal("deleted"),
+    ),
+    userId: v.optional(v.id("users")),
+  }),
+  handler: async (ctx) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) return { status: "incomplete" as const };
 
-    const byClerkId = await ctx.db
+    const existing = await ctx.db
       .query("users")
-      .withIndex("by_clerkId", (q) => q.eq("clerkId", args.clerkId))
+      .withIndex("by_clerkId", (q) => q.eq("clerkId", identity.subject))
       .unique();
 
-    if (byClerkId) {
-      await ctx.db.patch(byClerkId._id, {
-        ...identityPatch,
-        // A Clerk account re-created under the same id un-deletes the profile;
-        // a suspension set in Convex is deliberately left alone.
-        ...(byClerkId.status === "deleted" ? { status: "active" as const } : {}),
-      });
-      return byClerkId._id;
+    if (existing) {
+      if (existing.status === "deleted") return { status: "deleted" as const };
+      return { status: "ready" as const, userId: existing._id };
     }
 
-    // An invited colleague signing in for the first time: link the placeholder
-    // row (which already carries the role we granted) to their Clerk account.
-    const byEmail = await ctx.db
-      .query("users")
-      .withIndex("by_email", (q) => q.eq("email", email))
-      .first();
+    const email = identity.email?.trim().toLowerCase();
+    if (!email) return { status: "incomplete" as const };
 
-    if (byEmail) {
-      await ctx.db.patch(byEmail._id, {
-        ...identityPatch,
-        clerkId: args.clerkId,
-        ...(byEmail.status === "deleted" ? { status: "active" as const } : {}),
-      });
-      return byEmail._id;
-    }
+    const fullName =
+      identity.name?.trim() ||
+      [identity.givenName, identity.familyName]
+        .filter((part): part is string => !!part?.trim())
+        .join(" ")
+        .trim() ||
+      email.split("@")[0];
 
-    // Bootstrap: the first operator is named by a deployment env var so a
-    // fresh deployment has somebody who can grant roles.
-    const seedEmail = normaliseEmail(process.env.SEED_SUPER_ADMIN_EMAIL ?? "");
-    const isSeedSuperAdmin = seedEmail.length > 0 && seedEmail === email;
-
-    const userId = await ctx.db.insert("users", {
-      clerkId: args.clerkId,
-      ...identityPatch,
-      role: isSeedSuperAdmin ? "super_admin" : "customer",
-      status: "active",
-      applicationCount: 0,
-      createdAt: Date.now(),
+    const userId = await applyClerkIdentity(ctx, {
+      clerkId: identity.subject,
+      email,
+      fullName,
+      avatarUrl: identity.pictureUrl,
+      phone: identity.phoneNumber,
+      emailVerified: identity.emailVerified ?? false,
     });
 
-    if (isSeedSuperAdmin) {
-      await ensureStaffProfile(ctx, userId, {
-        designation: "Founder",
-        department: "Management",
-      });
-    } else {
-      await ctx.scheduler.runAfter(0, notificationsDispatch, {
-        userId,
-        type: NOTIFICATION_TYPES.USER_REGISTERED,
-        title: "Welcome to VisaDrive",
-        body: "Your account is ready. Pick a destination to start your visa application.",
-        link: "/destinations",
-        dedupeKey: dedupeKeys.userRegistered(userId),
-      });
-    }
+    // The address is already somebody's and this token has not proved it.
+    if (userId === null) return { status: "incomplete" as const };
 
-    return userId;
+    return { status: "ready" as const, userId };
   },
 });
 

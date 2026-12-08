@@ -1,5 +1,10 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+/* Lenis ships the structural rules its scroller depends on — height:auto on
+   the document, overscroll containment for opted-out panes, and disabling
+   pointer events on iframes mid-scroll. Without them the smooth scroll on
+   app/(marketing) misbehaves at the document edges. */
+@import "lenis/dist/lenis.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -223,8 +228,12 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  --font-sans: var(--font-manrope), ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif;
-  --font-display: var(--font-instrument), ui-serif, Georgia, serif;
+  /* One family across the whole product: marketing, portal and CRM. The
+     editorial serif is gone — it spoke in a different voice from the rest
+     of the app, and the sizes it needed were doing the shouting. */
+  --font-sans: var(--font-bricolage), var(--font-manrope), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-bricolage), var(--font-manrope), ui-sans-serif, system-ui, sans-serif;
+  --font-dashboard: var(--font-bricolage), var(--font-manrope), ui-sans-serif, system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 
   --radius-xs: calc(var(--radius) - 6px);
@@ -239,6 +248,34 @@
 @layer base {
   * {
     @apply border-border outline-ring/40;
+  }
+
+  html {
+    /* Reserve the scrollbar's column whether or not it is showing, so the
+     * usable width never changes. See the scroll-lock override below — the
+     * two only work as a pair. */
+    scrollbar-gutter: stable;
+  }
+
+  /* Neutralise `react-remove-scroll`'s scrollbar compensation.
+   *
+   * Every Radix overlay — Select, Dialog, Sheet, the tour — locks body scroll
+   * while it is open, and the library compensates for the scrollbar it
+   * expects to disappear by putting `margin-right: 15px !important` on the
+   * body. With `scrollbar-gutter: stable` that gutter never disappears, so
+   * the margin is 15px of compensation for nothing: the body's content box
+   * narrows and every centred container — the hero among them — slides left
+   * by half of it the moment a dropdown opens.
+   *
+   * Reserved gutter *and* no compensation means the content width is
+   * identical locked or unlocked, so there is nothing left that can move.
+   * `html body[...]` outranks the library's own `body[...] { ... !important }`
+   * on specificity, which is required because it injects its rule at runtime
+   * and would otherwise win on order. */
+  html body[data-scroll-locked] {
+    margin-right: 0 !important;
+    padding-right: 0 !important;
+    --removed-body-scroll-bar-size: 0px;
   }
 
   body {
@@ -287,12 +324,20 @@
 }
 
 @layer utilities {
+  /* Reading width: long-form copy still needs a measure, so this one keeps
+     a ceiling. Used by legal pages and the portal. */
   .container-page {
-    @apply mx-auto w-full max-w-[1200px] px-4 sm:px-6 lg:px-8;
+    @apply mx-auto w-full max-w-[1440px] px-4 sm:px-6 lg:px-10;
   }
 
+  /* Editorial width. Wide enough to still read as full-bleed on a laptop,
+     but with a real ceiling: past about 1760px a line of body copy stops
+     being scannable and a two-column grid starts pulling its halves apart.
+     Beyond that the gutters grow instead of the content.
+     NOTE: site-header.tsx animates its resting max-width and has to match
+     this number, since the nav's logo lines up with the content below it. */
   .container-wide {
-    @apply mx-auto w-full max-w-[1440px] px-4 sm:px-6 lg:px-8;
+    @apply mx-auto w-full max-w-[1760px] px-5 sm:px-8 lg:px-12 xl:px-16 2xl:px-24;
   }
 
   .text-eyebrow {
@@ -307,47 +352,47 @@
      --------------------------------------------------------------- */
   .display-hero {
     font-family: var(--font-display);
-    font-weight: 400;
-    font-size: clamp(3rem, 10.5vw, 9rem);
-    line-height: 0.92;
-    letter-spacing: -0.028em;
+    font-weight: 700;
+    font-size: clamp(2.125rem, 4.4vw, 3.375rem);
+    line-height: 1.06;
+    letter-spacing: -0.03em;
   }
 
   .display-xl {
     font-family: var(--font-display);
-    font-weight: 400;
-    font-size: clamp(2.5rem, 6.5vw, 5.25rem);
-    line-height: 0.98;
-    letter-spacing: -0.022em;
+    font-weight: 700;
+    font-size: clamp(1.875rem, 3.4vw, 2.625rem);
+    line-height: 1.1;
+    letter-spacing: -0.028em;
   }
 
   .display-lg {
     font-family: var(--font-display);
-    font-weight: 400;
-    font-size: clamp(2rem, 4.6vw, 3.5rem);
-    line-height: 1.04;
-    letter-spacing: -0.018em;
+    font-weight: 650;
+    font-size: clamp(1.625rem, 2.6vw, 2.125rem);
+    line-height: 1.15;
+    letter-spacing: -0.024em;
   }
 
   .display-md {
     font-family: var(--font-display);
-    font-weight: 400;
-    font-size: clamp(1.625rem, 3vw, 2.5rem);
-    line-height: 1.1;
-    letter-spacing: -0.014em;
+    font-weight: 650;
+    font-size: clamp(1.3125rem, 1.9vw, 1.625rem);
+    line-height: 1.25;
+    letter-spacing: -0.02em;
   }
 
   /* Oversized step numerals on the journey and services sections. */
   .numeral {
     font-family: var(--font-display);
-    font-weight: 400;
+    font-weight: 700;
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.02em;
   }
 
   /* Eyebrow on dark sections, where muted-foreground is unreadable. */
   .text-eyebrow-dark {
-    @apply text-xs font-semibold uppercase tracking-[0.18em] text-white/45;
+    @apply text-xs font-semibold uppercase tracking-[0.18em] text-white/60;
   }
 
   /* A rule that draws itself in on hover — used on editorial links. */
@@ -477,4 +522,368 @@
     opacity: 1;
     transform: scale(1);
   }
+}
+
+/* ------------------------------ visa loader ------------------------------ */
+/* The stamp loader in `components/shared/visa-loader.tsx`. CSS rather than a
+ * motion component so it can run inside a server-rendered `loading.tsx` with
+ * no JavaScript on the page at all. */
+
+.vd-stamp-ring {
+  animation: vd-stamp-ring 3.2s linear infinite;
+}
+
+.vd-stamp-press {
+  animation: vd-stamp-press 1.9s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.vd-stamp-sweep {
+  animation: vd-stamp-sweep 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+@keyframes vd-stamp-ring {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes vd-stamp-press {
+  0%,
+  100% {
+    transform: rotate(-6deg) scale(1);
+    opacity: 0.75;
+  }
+  45% {
+    transform: rotate(-10deg) scale(0.92);
+    opacity: 1;
+  }
+  60% {
+    transform: rotate(-4deg) scale(1.04);
+    opacity: 1;
+  }
+}
+
+@keyframes vd-stamp-sweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* One slow pulse carries the same meaning without the movement. */
+  .vd-stamp-ring,
+  .vd-stamp-sweep {
+    animation: none;
+  }
+  .vd-stamp-press {
+    animation: vd-stamp-fade 2s ease-in-out infinite;
+  }
+  @keyframes vd-stamp-fade {
+    0%,
+    100% {
+      opacity: 0.55;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+}
+
+/* ----------------------------- welcome splash ---------------------------- */
+/* See `components/marketing/welcome-splash.tsx`. The animation is the safety
+ * net: it clears the overlay on its own, so a broken or slow bundle can never
+ * leave someone staring at a locked screen. The script only shortens it. */
+
+.vd-splash {
+  animation: vd-splash-out 0.4s ease 0.3s forwards;
+}
+
+.vd-splash[data-leaving] {
+  animation: vd-splash-out 0.4s ease forwards;
+}
+
+.vd-splash-mark {
+  animation: vd-splash-in 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Already welcomed this session — never paint it at all. Set by the blocking
+ * head script before first paint, so there is no flash on a second page. */
+html[data-welcomed] .vd-splash {
+  display: none;
+}
+
+@keyframes vd-splash-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vd-splash-out {
+  to {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vd-splash-mark {
+    animation: none;
+  }
+}
+
+
+/* ------------------------------ page transition --------------------------- */
+/* An aircraft crosses the screen on a flight arc and drags the page with it.
+ * See components/marketing/flight-transition.tsx.
+ *
+ * Transform, opacity and one dash offset — nothing here reads or writes
+ * layout, so the whole thing stays on the compositor even on a mid-range
+ * phone, which is what most of VisaDrive's visitors are holding. */
+
+/* The sheet is 118% of the viewport so its curved edge is always crossing
+ * the screen rather than sitting inside it, and the ellipse radius on the
+ * leading side is what makes that edge read as a wake rather than a panel. */
+/* Width and corner radius are a pair, and getting them wrong leaves the page
+ * showing through.
+ *
+ * A horizontal corner radius of R eats R of the sheet's width at the very top
+ * and the very bottom — that is what makes the edge a curve — so the sheet
+ * only truly covers `width x (1 - R)`. At 118% wide with R = 42% that was
+ * 68vw of cover for a 100vw screen, and the two corners furthest from the
+ * curve's apex were never covered at all. 135% at R = 20% covers 108vw at the
+ * extremes, with the curve still 27vw deep. */
+.vd-flight-sheet {
+  width: 135%;
+}
+
+.vd-flight-sheet--cover {
+  border-radius: 0 20% 20% 0 / 0 50% 50% 0;
+  animation: vd-flight-cover 480ms cubic-bezier(0.65, 0, 0.35, 1) forwards;
+}
+
+.vd-flight-sheet--reveal {
+  border-radius: 20% 0 0 20% / 50% 0 0 50%;
+  animation: vd-flight-reveal 520ms cubic-bezier(0.65, 0, 0.35, 1) forwards;
+}
+
+/* Starts with the apex of the curve just off the left edge, ends with the
+ * shallow corners past the right edge. */
+@keyframes vd-flight-cover {
+  from {
+    transform: translate3d(-104%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Starts shifted left by a corner's worth, so the now-curved left edge still
+ * has its shallow corners off-screen and the first frame is a full cover. */
+@keyframes vd-flight-reveal {
+  from {
+    transform: translate3d(-24%, 0, 0);
+  }
+  to {
+    transform: translate3d(105%, 0, 0);
+  }
+}
+
+/* ---- the aircraft: constant rate across, eased climb and bank on top ---- */
+
+.vd-flight-x--in {
+  animation: vd-flight-x-in 480ms linear forwards;
+}
+
+.vd-flight-x--out {
+  animation: vd-flight-x-out 520ms linear forwards;
+}
+
+.vd-flight-y--in {
+  animation: vd-flight-y-in 480ms cubic-bezier(0.2, 0.75, 0.35, 1) forwards;
+}
+
+.vd-flight-y--out {
+  animation: vd-flight-y-out 520ms cubic-bezier(0.6, 0, 0.75, 0.3) forwards;
+}
+
+/* Climbing out of the lower left to the top of the arc, mid-screen. */
+@keyframes vd-flight-x-in {
+  from {
+    transform: translate3d(-24vw, 0, 0);
+  }
+  to {
+    transform: translate3d(46vw, 0, 0);
+  }
+}
+
+@keyframes vd-flight-y-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 20vh, 0) rotate(-17deg);
+  }
+  35% {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, -8vh, 0) rotate(0deg);
+  }
+}
+
+/* ...and descending away to the right, ahead of the sheet it is pulling. */
+@keyframes vd-flight-x-out {
+  from {
+    transform: translate3d(46vw, 0, 0);
+  }
+  to {
+    transform: translate3d(124vw, 0, 0);
+  }
+}
+
+@keyframes vd-flight-y-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, -8vh, 0) rotate(0deg);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 18vh, 0) rotate(17deg);
+  }
+}
+
+/* ---- the route arc, drawn in under the aircraft and wiped out after ---- */
+
+.vd-flight-trail--in {
+  animation: vd-flight-trail-in 480ms cubic-bezier(0.2, 0.75, 0.35, 1) forwards;
+}
+
+.vd-flight-trail--out {
+  animation: vd-flight-trail-out 520ms ease-in forwards;
+}
+
+@keyframes vd-flight-trail-in {
+  from {
+    stroke-dashoffset: 100;
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes vd-flight-trail-out {
+  from {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+
+/* Asked for stillness: no flight, no sheet. The component declines to run at
+ * all, and this is the backstop if it ever renders anyway. */
+@media (prefers-reduced-motion: reduce) {
+  .vd-flight-sheet--cover,
+  .vd-flight-sheet--reveal,
+  .vd-flight-x--in,
+  .vd-flight-x--out,
+  .vd-flight-y--in,
+  .vd-flight-y--out,
+  .vd-flight-trail--in,
+  .vd-flight-trail--out {
+    animation: none;
+  }
+}
+
+/* --------------------------- hero entrance -------------------------------- */
+/* The hero is the first thing anyone sees, so its entrance is CSS rather than
+ * JavaScript. A `motion` entrance renders at `opacity: 0` and cannot start
+ * until the bundle has hydrated, which held the hero photograph — the largest
+ * contentful paint on this page — invisible for a second longer than it took
+ * to download. These start on the first painted frame.
+ *
+ * `--rise-delay` comes from the element, so the cascade is still staged. */
+
+[data-rise] {
+  animation: vd-rise 550ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes vd-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.vd-hero-backdrop {
+  animation: vd-hero-backdrop-in 1100ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes vd-hero-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-rise],
+  .vd-hero-backdrop {
+    animation: none;
+  }
+}
+
+@layer utilities {
+  /* Dashboard headings and figures: portal and CRM only. */
+  .font-dashboard {
+    font-family: var(--font-dashboard);
+    font-feature-settings: "ss01" 1, "cv11" 1;
+    letter-spacing: -0.02em;
+  }
+}
+
+/* ---------------------------------------------------------------------
+   Ambient drift.
+   Two soft fields that wander behind a section. Deliberately slow and
+   deliberately faint: this is atmosphere, and the moment it is legible
+   as a shape it has become decoration competing with the type. Removed
+   entirely under reduced motion rather than slowed down.
+   ------------------------------------------------------------------ */
+@keyframes vd-drift-a {
+  0%   { transform: translate3d(-6%, -4%, 0) scale(1); }
+  50%  { transform: translate3d(8%, 6%, 0) scale(1.12); }
+  100% { transform: translate3d(-6%, -4%, 0) scale(1); }
+}
+@keyframes vd-drift-b {
+  0%   { transform: translate3d(5%, 7%, 0) scale(1.08); }
+  50%  { transform: translate3d(-7%, -5%, 0) scale(1); }
+  100% { transform: translate3d(5%, 7%, 0) scale(1.08); }
+}
+@layer utilities {
+  .vd-drift-a { animation: vd-drift-a 26s ease-in-out infinite; will-change: transform; }
+  .vd-drift-b { animation: vd-drift-b 34s ease-in-out infinite; will-change: transform; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vd-drift-a, .vd-drift-b { animation: none; }
 }

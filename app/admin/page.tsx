@@ -16,6 +16,8 @@ import {
 } from "lucide-react";
 
 import { api } from "@/convex/_generated/api";
+import { useCurrentUser } from "@/hooks/use-current-user";
+import { PERMISSIONS } from "@/lib/constants/roles";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader, SectionHeader } from "@/components/shared/page-header";
@@ -37,7 +39,18 @@ import type {
 } from "@/lib/constants/statuses";
 
 export default function AdminDashboardPage() {
-  const summary = useQuery(api.admin.dashboardSummary, { rangeDays: 30 });
+  // Every staff role lands here, but the KPI block is analytics data and a
+  // support agent does not hold `analytics:view`. Asking for it anyway threw
+  // a FORBIDDEN out of `useQuery`, which takes the whole page down — so the
+  // query is skipped and the work queue, which only needs a staff session,
+  // renders on its own.
+  const { can } = useCurrentUser();
+  const canSeeAnalytics = can(PERMISSIONS.ANALYTICS_VIEW);
+
+  const summary = useQuery(
+    api.admin.dashboardSummary,
+    canSeeAnalytics ? { rangeDays: 30 } : "skip",
+  );
   const queue = useQuery(api.admin.pendingWorkQueue, { limit: 6 });
 
   return (
@@ -46,16 +59,18 @@ export default function AdminDashboardPage() {
         title="Operations dashboard"
         description="Everything needing attention across applications, documents, payments and leads."
         actions={
-          <Button asChild variant="outline">
-            <Link href="/admin/analytics">
-              <BarChart3 className="size-4" aria-hidden />
-              Full analytics
-            </Link>
-          </Button>
+          canSeeAnalytics ? (
+            <Button asChild variant="outline">
+              <Link href="/admin/analytics">
+                <BarChart3 className="size-4" aria-hidden />
+                Full analytics
+              </Link>
+            </Button>
+          ) : undefined
         }
       />
 
-      {summary === undefined ? (
+      {!canSeeAnalytics ? null : summary === undefined ? (
         <StatCardSkeleton count={8} />
       ) : (
         <>
@@ -140,7 +155,7 @@ export default function AdminDashboardPage() {
                   </Link>
                 </Button>
               </CardHeader>
-              <CardContent>
+              <CardContent className="max-h-72 overflow-y-auto scrollbar-thin">
                 {summary.applicationsOverTime.points.length === 0 ? (
                   <EmptyState
                     compact
@@ -172,7 +187,7 @@ export default function AdminDashboardPage() {
                   {summary.statusDistribution.total} applications
                 </span>
               </CardHeader>
-              <CardContent>
+              <CardContent className="max-h-72 overflow-y-auto scrollbar-thin">
                 {summary.statusDistribution.rows.length === 0 ? (
                   <EmptyState compact title="No applications yet" />
                 ) : (
@@ -208,7 +223,7 @@ export default function AdminDashboardPage() {
               }
             />
             <Card>
-              <CardContent className="divide-y divide-border p-0">
+              <CardContent className="max-h-96 divide-y divide-border overflow-y-auto p-0 scrollbar-thin">
                 {summary.recentBookings.length === 0 ? (
                   <EmptyState compact title="No bookings yet" />
                 ) : (
@@ -261,7 +276,7 @@ export default function AdminDashboardPage() {
                   {queue.counts.documentsAwaitingReview}
                 </span>
               </CardHeader>
-              <CardContent className="space-y-2">
+              <CardContent className="max-h-80 space-y-2 overflow-y-auto scrollbar-thin">
                 {queue.documentsAwaitingReview.length === 0 ? (
                   <p className="text-sm text-muted-foreground">
                     Nothing waiting. All documents have been reviewed.
@@ -295,7 +310,7 @@ export default function AdminDashboardPage() {
                   {queue.counts.unassignedApplications}
                 </span>
               </CardHeader>
-              <CardContent className="space-y-2">
+              <CardContent className="max-h-80 space-y-2 overflow-y-auto scrollbar-thin">
                 {queue.unassignedApplications.length === 0 ? (
                   <p className="text-sm text-muted-foreground">
                     Every open application has an owner.
@@ -333,7 +348,7 @@ export default function AdminDashboardPage() {
                   {queue.counts.leadsDueForFollowUp}
                 </span>
               </CardHeader>
-              <CardContent className="space-y-2">
+              <CardContent className="max-h-80 space-y-2 overflow-y-auto scrollbar-thin">
                 {queue.leadsDueForFollowUp.length === 0 ? (
                   <p className="text-sm text-muted-foreground">
                     No follow-ups are due right now.
@@ -369,7 +384,7 @@ export default function AdminDashboardPage() {
                   {queue.counts.unansweredConversations}
                 </span>
               </CardHeader>
-              <CardContent className="space-y-2">
+              <CardContent className="max-h-80 space-y-2 overflow-y-auto scrollbar-thin">
                 {queue.unansweredConversations.length === 0 ? (
                   <p className="text-sm text-muted-foreground">
                     No customer messages waiting for a reply.

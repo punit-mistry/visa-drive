@@ -7,6 +7,8 @@ import { useConvex, useMutation, useQuery } from "convex/react";
 import {
   ArrowLeft,
   Download,
+  Eye,
+  Handshake,
   Loader2,
   Mail,
   MessageCircle,
@@ -17,6 +19,7 @@ import { toast } from "sonner";
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -24,16 +27,24 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
+import { DocumentViewer } from "@/components/admin/document-viewer";
+import { AppointmentPanel } from "@/components/admin/appointment-panel";
+import { CredentialsPanel } from "@/components/admin/credentials-panel";
+import { EditCustomerDialog } from "@/components/admin/edit-customer-dialog";
+import { EditTripDialog } from "@/components/admin/edit-trip-dialog";
+import { EditTravellerDialog } from "@/components/admin/edit-traveller-dialog";
 import { PageHeader } from "@/components/shared/page-header";
 import {
   ApplicationStatusBadge,
   DocumentStatusBadge,
   PaymentRecordStatusBadge,
+  PartnerStatusBadge,
   PaymentStatusBadge,
 } from "@/components/shared/status-badge";
 import { StatusTimeline } from "@/components/shared/status-timeline";
 import { DetailSkeleton, EmptyState, ErrorState } from "@/components/shared/states";
 import { useCurrentUser } from "@/hooks/use-current-user";
+import { useValidation, type FieldErrors } from "@/hooks/use-validation";
 import {
   formatDate,
   formatDateTime,
@@ -49,6 +60,12 @@ import {
   type ApplicationStatus,
   type PaymentStatusValue,
 } from "@/lib/constants/statuses";
+import { friendlyError } from "@/lib/helpers/error-messages";
+import {
+  PARTNER_BUSINESS_TYPE_LABELS,
+  type PartnerBusinessType,
+  type PartnerStatus,
+} from "@/lib/constants/partners";
 
 function param(value: string | string[] | undefined): string {
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
@@ -63,11 +80,13 @@ export default function AdminApplicationDetailPage() {
   const updateStatus = useMutation(api.applications.updateStatus);
   const assignAgent = useMutation(api.applications.assignAgent);
   const convex = useConvex();
-  const { can, isLoading: userLoading } = useCurrentUser();
+  const { can, user: currentUser, isLoading: userLoading } = useCurrentUser();
 
   const canUpdateStatus = can(PERMISSIONS.APPLICATION_UPDATE_STATUS);
+  const canWriteCredentials = can(PERMISSIONS.CREDENTIAL_REVEAL);
   const canAssign = can(PERMISSIONS.APPLICATION_ASSIGN);
   const canViewStaff = can(PERMISSIONS.STAFF_VIEW);
+  const canEditCustomer = can(PERMISSIONS.CUSTOMER_EDIT);
   const staff = useQuery(api.users.listStaff, canViewStaff ? {} : "skip");
 
   const [nextStatus, setNextStatus] = useState<ApplicationStatus | "">("");
@@ -79,6 +98,11 @@ export default function AdminApplicationDetailPage() {
   const [agentId, setAgentId] = useState<string>("");
   const [savingAgent, setSavingAgent] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [viewerId, setViewerId] = useState<Id<"documents"> | null>(null);
+
+  const statusValidation = useValidation((): FieldErrors =>
+    nextStatus ? {} : { nextStatus: "Choose the status to move this application to." },
+  );
 
   if (detail === undefined || userLoading) return <DetailSkeleton />;
   if (detail === null) {
@@ -92,15 +116,19 @@ export default function AdminApplicationDetailPage() {
 
   const { application } = detail;
   const currentStatus = application.status as ApplicationStatus;
+  // The server refuses credential reads to anyone else, and a refused query
+  // throws during render, so the panel is only mounted for people it will admit.
+  const canViewCredentials =
+    canWriteCredentials ||
+    (canUpdateStatus &&
+      !!currentUser &&
+      application.assignedAgentId === currentUser._id);
   const transitions = force
     ? APPLICATION_STATUSES.filter((value) => value !== currentStatus)
     : (detail.allowedTransitions as ApplicationStatus[]);
 
   async function saveStatus() {
-    if (!nextStatus) {
-      toast.error("Choose the status to move this application to.");
-      return;
-    }
+    if (!statusValidation.check() || !nextStatus) return;
     setSavingStatus(true);
     try {
       await updateStatus({
@@ -115,7 +143,7 @@ export default function AdminApplicationDetailPage() {
       setNote("");
       setForce(false);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not update the status.");
+      toast.error(friendlyError(error, "Could not update the status."));
     } finally {
       setSavingStatus(false);
     }
@@ -130,7 +158,7 @@ export default function AdminApplicationDetailPage() {
       });
       toast.success(agentId ? "Application assigned." : "Application unassigned.");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not reassign this application.");
+      toast.error(friendlyError(error, "Could not reassign this application."));
     } finally {
       setSavingAgent(false);
     }
@@ -146,7 +174,7 @@ export default function AdminApplicationDetailPage() {
       }
       window.open(url, "_blank", "noopener,noreferrer");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not open the document.");
+      toast.error(friendlyError(error, "Could not open the document."));
     } finally {
       setDownloadingId(null);
     }
@@ -172,6 +200,19 @@ export default function AdminApplicationDetailPage() {
       />
 
       <div className="flex flex-wrap items-center gap-2">
+        {detail.partner && (
+          <Badge asChild variant="outline" className="h-6 max-w-full gap-1.5 px-2.5">
+            <Link
+              href={`/admin/partners/${detail.partner._id}`}
+              aria-label={`B2B booking from partner ${detail.partner.agencyName}. Open partner.`}
+            >
+              <Handshake aria-hidden />
+              <span className="font-semibold">B2B</span>
+              <span aria-hidden>·</span>
+              <span className="truncate">{detail.partner.agencyName}</span>
+            </Link>
+          </Badge>
+        )}
         <ApplicationStatusBadge status={currentStatus} />
         <PaymentStatusBadge status={application.paymentStatus as PaymentStatusValue} />
         <span className="text-xs text-muted-foreground">
@@ -185,8 +226,11 @@ export default function AdminApplicationDetailPage() {
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <Card>
-            <CardHeader>
+            <CardHeader className="flex flex-row items-center justify-between">
               <CardTitle>Customer</CardTitle>
+              {canEditCustomer && detail.customer && (
+                <EditCustomerDialog customer={detail.customer} />
+              )}
             </CardHeader>
             <CardContent className="space-y-4">
               {detail.customer ? (
@@ -207,16 +251,20 @@ export default function AdminApplicationDetailPage() {
                         Email customer
                       </a>
                     </Button>
-                    <Button asChild variant="outline" size="sm">
-                      <a
-                        href={`https://wa.me/${detail.customer.phone?.replace(/\D/g, "") ?? ""}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        <MessageCircle className="size-3.5" aria-hidden />
-                        WhatsApp
-                      </a>
-                    </Button>
+                    {/* No phone on file means wa.me would open a blank chat
+                        picker, which is a button that does nothing. */}
+                    {detail.customer.phone && (
+                      <Button asChild variant="outline" size="sm">
+                        <a
+                          href={`https://wa.me/${detail.customer.phone.replace(/\D/g, "")}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <MessageCircle className="size-3.5" aria-hidden />
+                          WhatsApp
+                        </a>
+                      </Button>
+                    )}
                   </div>
                 </>
               ) : (
@@ -228,8 +276,9 @@ export default function AdminApplicationDetailPage() {
           </Card>
 
           <Card>
-            <CardHeader>
+            <CardHeader className="flex flex-row items-center justify-between">
               <CardTitle>Trip details</CardTitle>
+              {canUpdateStatus && <EditTripDialog application={application} />}
             </CardHeader>
             <CardContent className="grid gap-4 sm:grid-cols-2">
               <Field label="Destination" value={application.destinationName} />
@@ -278,12 +327,19 @@ export default function AdminApplicationDetailPage() {
             </CardContent>
           </Card>
 
+          {!application.isDraft && <AppointmentPanel application={application} />}
+
           <Card>
             <CardHeader className="flex flex-row items-center justify-between">
               <CardTitle>Travellers</CardTitle>
-              <span className="text-xs text-muted-foreground">
-                {detail.applicants.length} on file
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {detail.applicants.length} on file
+                </span>
+                {canUpdateStatus && (
+                  <EditTravellerDialog applicationId={applicationId} />
+                )}
+              </div>
             </CardHeader>
             <CardContent>
               {detail.applicants.length === 0 ? (
@@ -301,6 +357,15 @@ export default function AdminApplicationDetailPage() {
                         {applicant.isPrimary && (
                           <span className="rounded-full bg-brand-tint px-2 py-0.5 text-[11px] font-medium text-brand-deep">
                             Primary
+                          </span>
+                        )}
+                        {canUpdateStatus && (
+                          <span className="ml-auto">
+                            <EditTravellerDialog
+                              applicationId={applicationId}
+                              applicant={applicant}
+                              canRemove={detail.applicants.length > 1}
+                            />
                           </span>
                         )}
                       </div>
@@ -349,15 +414,24 @@ export default function AdminApplicationDetailPage() {
                       <Button
                         variant="outline"
                         size="sm"
+                        onClick={() => setViewerId(document._id)}
+                      >
+                        <Eye className="size-3.5" aria-hidden />
+                        View
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-8"
                         onClick={() => openDocument(document._id)}
                         disabled={downloadingId === document._id}
+                        aria-label={`Open ${document.label} in a new tab`}
                       >
                         {downloadingId === document._id ? (
                           <Loader2 className="size-3.5 animate-spin" aria-hidden />
                         ) : (
                           <Download className="size-3.5" aria-hidden />
                         )}
-                        View
                       </Button>
                     </div>
                   </div>
@@ -421,6 +495,10 @@ export default function AdminApplicationDetailPage() {
                     onChange={(event) =>
                       setNextStatus(event.target.value as ApplicationStatus | "")
                     }
+                    aria-invalid={statusValidation.errors.nextStatus ? true : undefined}
+                    aria-describedby={
+                      statusValidation.errors.nextStatus ? "nextStatus-error" : undefined
+                    }
                     className={selectClass}
                   >
                     <option value="">Choose a status</option>
@@ -430,6 +508,11 @@ export default function AdminApplicationDetailPage() {
                       </option>
                     ))}
                   </select>
+                  {statusValidation.errors.nextStatus && (
+                    <p id="nextStatus-error" role="alert" className="text-xs text-destructive">
+                      {statusValidation.errors.nextStatus}
+                    </p>
+                  )}
                   {transitions.length === 0 && !force && (
                     <p className="text-xs text-muted-foreground">
                       This status has no normal transitions. Enable an override below
@@ -479,7 +562,7 @@ export default function AdminApplicationDetailPage() {
 
                 <Button
                   onClick={saveStatus}
-                  disabled={savingStatus || !nextStatus}
+                  disabled={savingStatus}
                   className="w-full"
                 >
                   {savingStatus ? (
@@ -560,6 +643,14 @@ export default function AdminApplicationDetailPage() {
                 <span className="text-muted-foreground">Mode</span>
                 <span className="capitalize">{application.paymentMode.replace(/_/g, " ")}</span>
               </div>
+              {application.appointment &&
+                application.appointment.status !== "confirmed" &&
+                (application.paymentStatus === "unpaid" ||
+                  application.paymentStatus === "pending") && (
+                  <p className="rounded-lg border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                    Payment opens after appointment confirmation.
+                  </p>
+                )}
               <Separator />
               <Row
                 label="Government fee"
@@ -618,6 +709,139 @@ export default function AdminApplicationDetailPage() {
             </CardContent>
           </Card>
 
+          {!application.isDraft && canViewCredentials && (
+            <CredentialsPanel
+              applicationId={applicationId}
+              canWrite={canWriteCredentials}
+            />
+          )}
+
+          {detail.partner && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Handshake className="size-4" aria-hidden />
+                  Partner (B2B)
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3 text-sm">
+                <div>
+                  <Link
+                    href={`/admin/partners/${detail.partner._id}`}
+                    className="font-medium text-primary hover:underline focus-brand"
+                  >
+                    {detail.partner.agencyName}
+                  </Link>
+                  <p className="text-xs text-muted-foreground">
+                    {detail.partner.partnerCode} ·{" "}
+                    {PARTNER_BUSINESS_TYPE_LABELS[
+                      detail.partner.businessType as PartnerBusinessType
+                    ] ?? detail.partner.businessType}{" "}
+                    · {detail.partner.city}, {detail.partner.country}
+                  </p>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Status</span>
+                  <PartnerStatusBadge status={detail.partner.status as PartnerStatus} />
+                </div>
+                <Row label="Contact" value={detail.partner.contactPersonName} />
+                <Row
+                  label="Email"
+                  value={
+                    <a
+                      href={`mailto:${detail.partner.contactEmail}`}
+                      className="text-primary hover:underline focus-brand"
+                    >
+                      {detail.partner.contactEmail}
+                    </a>
+                  }
+                />
+                <Row
+                  label="Phone"
+                  value={
+                    <a
+                      href={`tel:${detail.partner.contactPhone}`}
+                      className="text-primary hover:underline focus-brand"
+                    >
+                      {formatPhone(detail.partner.contactPhone)}
+                    </a>
+                  }
+                />
+                <Row label="Total bookings" value={String(detail.partner.bookingCount)} />
+
+                {detail.partnerCustomer && (
+                  <>
+                    <Separator />
+                    <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                      Partner&apos;s customer
+                    </p>
+                    <p className="font-medium">{detail.partnerCustomer.fullName}</p>
+                    <p className="text-muted-foreground">
+                      {detail.partnerCustomer.email}
+                      {detail.partnerCustomer.phone
+                        ? ` · ${formatPhone(detail.partnerCustomer.phone)}`
+                        : ""}
+                    </p>
+                    {detail.partnerCustomer.reference && (
+                      <Row
+                        label="Partner reference"
+                        value={detail.partnerCustomer.reference}
+                      />
+                    )}
+                  </>
+                )}
+
+                <Separator />
+                <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                  Commercials
+                </p>
+                {detail.commercials === null ? (
+                  <p className="text-muted-foreground">
+                    You don&apos;t have access to commercial details.
+                  </p>
+                ) : detail.commercials.partnerMargin ? (
+                  <>
+                    <Row
+                      label="Base price (partner pays)"
+                      value={formatMoney(
+                        detail.commercials.partnerMargin.basePrice,
+                        detail.commercials.partnerMargin.currency,
+                      )}
+                    />
+                    <Row
+                      label="Partner price (customer pays)"
+                      value={formatMoney(
+                        detail.commercials.partnerMargin.partnerPrice,
+                        detail.commercials.partnerMargin.currency,
+                      )}
+                    />
+                    <Row
+                      label={`Margin (${detail.commercials.partnerMargin.marginPercent}%)`}
+                      value={formatMoney(
+                        detail.commercials.partnerMargin.marginAmount,
+                        detail.commercials.partnerMargin.currency,
+                      )}
+                      strong
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Frozen at submission. Margin percent is of the base price.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-muted-foreground">
+                    Not frozen yet — set when the booking is submitted.
+                  </p>
+                )}
+
+                <Button asChild variant="outline" size="sm" className="w-full">
+                  <Link href={`/admin/partners/${detail.partner._id}`}>
+                    View all bookings from this partner
+                  </Link>
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+
           {detail.requirements.length > 0 && (
             <Card>
               <CardHeader>
@@ -640,6 +864,12 @@ export default function AdminApplicationDetailPage() {
           )}
         </div>
       </div>
+
+      <DocumentViewer
+        documents={detail.documents}
+        openId={viewerId}
+        onOpenChange={setViewerId}
+      />
     </div>
   );
 }

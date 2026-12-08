@@ -13,17 +13,31 @@ import { applicationStatus, paymentStatus } from "./schema";
 import {
   authError,
   requireApplicationAccess,
+  requireBookingEditor,
   requirePermission,
   requireUser,
 } from "./lib/auth";
 import { AUDIT_ACTIONS, recordAudit } from "./lib/audit";
 import { generateReference } from "./lib/references";
+import { applyTravelerToApplication } from "./lib/travellers";
+import {
+  appointmentSummary,
+  isPaymentAvailable,
+  withoutStaffNote,
+} from "./lib/appointments";
 import {
   FINAL_DOCUMENT_KEY,
   collectMissingMandatoryDocuments,
   recountApplicationDocuments,
 } from "./documents";
 import { computePricing, type PriceBreakdown } from "../lib/helpers/pricing";
+import {
+  marginSnapshot,
+  notifyPartnerOfApplicationEvent,
+  onPartnerBookingSubmitted,
+  recountPartner,
+  resolvePartnerQuote,
+} from "./lib/partners";
 import {
   ALLOWED_TRANSITIONS,
   APPLICATION_STATUS_CONFIG,
@@ -265,15 +279,12 @@ export const saveDraftStep = mutation({
   },
   returns: v.object({ savedAt: v.number() }),
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
-    const application = await ctx.db.get(args.applicationId);
-    if (!application) authError("NOT_FOUND", "Application not found.");
+    // Autosave belongs to the applicant side — the customer whose booking it
+    // is, or the partner who placed it. Deliberately not staff: the CRM has
+    // its own audited `updateTripDetails`, and autosaving over a half-typed
+    // form from the office is the bug that rule avoids.
+    const { application } = await requireBookingEditor(ctx, args.applicationId);
 
-    // Autosave is owner-only: staff editing a customer's half-finished wizard
-    // would silently overwrite what the customer is typing.
-    if (application.userId !== user._id) {
-      authError("FORBIDDEN", "You do not have access to this application.");
-    }
     if (!application.isDraft) {
       throw new ConvexError({
         code: "NOT_A_DRAFT",
@@ -315,12 +326,13 @@ export const saveDraftStep = mutation({
 export const getDraft = query({
   args: { applicationId: v.id("applications") },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
-    const application = await ctx.db.get(args.applicationId);
-    if (!application) authError("NOT_FOUND", "Application not found.");
-    if (application.userId !== user._id) {
-      authError("FORBIDDEN", "You do not have access to this application.");
-    }
+    const editor = await requireBookingEditor(ctx, args.applicationId);
+    // On a B2B booking the owner is the end traveller; the agent's margin is
+    // the agent's business, so only the partner who placed it sees it.
+    // The applicant side never sees the office's internal appointment note.
+    const application = withoutStaffNote(
+      editor.viaPartner ? editor.application : withoutMargin(editor.application),
+    );
 
     const [applicants, documents, product, requirements, destination] =
       await Promise.all([
@@ -363,13 +375,14 @@ export const listMyDrafts = query({
   args: {},
   handler: async (ctx) => {
     const user = await requireUser(ctx);
-    return await ctx.db
+    const drafts = await ctx.db
       .query("applications")
       .withIndex("by_user_draft", (q) =>
         q.eq("userId", user._id).eq("isDraft", true),
       )
       .order("desc")
       .take(25);
+    return drafts.map((d) => withoutStaffNote(withoutMargin(d)));
   },
 });
 
@@ -399,6 +412,66 @@ function missingApplicantFields(
 }
 
 /**
+ * Give a partner booking its applicants at submit time. The wizard never asks
+ * for travellers: they are the customer's saved profiles (up to the selected
+ * count), or — when there are none — the customer themselves, by name. The
+ * traveller count is then set to what was actually created, never padded with
+ * invented "Traveller 2" rows.
+ */
+async function seedPartnerApplicants(
+  ctx: MutationCtx,
+  application: Doc<"applications">,
+  partnerCustomer: Doc<"partnerCustomers">,
+): Promise<void> {
+  const saved = (
+    await ctx.db
+      .query("travelers")
+      .withIndex("by_partnerCustomer", (q) =>
+        q.eq("partnerCustomerId", partnerCustomer._id),
+      )
+      .order("asc")
+      .take(20)
+  )
+    .filter((t) => t.partnerId === partnerCustomer.partnerId)
+    .slice(0, Math.max(1, application.travellerCount));
+
+  let created = 0;
+  for (const traveler of saved) {
+    await applyTravelerToApplication(ctx, {
+      traveler,
+      application,
+      isPrimary: created === 0,
+    });
+    created += 1;
+  }
+
+  if (created === 0) {
+    const parts = partnerCustomer.fullName.trim().split(/\s+/).filter(Boolean);
+    const now = Date.now();
+    await ctx.db.insert("applicants", {
+      applicationId: application._id,
+      userId: application.userId,
+      isPrimary: true,
+      orderIndex: 0,
+      firstName: parts.length > 1 ? parts.slice(0, -1).join(" ") : (parts[0] ?? "Customer"),
+      // A single-name customer has no surname to split off; "-" keeps the
+      // record valid and is corrected from the customer page afterwards.
+      lastName: parts.length > 1 ? parts[parts.length - 1] : "-",
+      email: partnerCustomer.email,
+      phone: partnerCustomer.phone,
+      createdAt: now,
+      updatedAt: now,
+    });
+    created = 1;
+  }
+
+  await ctx.db.patch(application._id, {
+    travellerCount: created,
+    updatedAt: Date.now(),
+  });
+}
+
+/**
  * Submit a draft.
  *
  * Refuses with a structured `ConvexError` listing exactly what is missing so
@@ -416,16 +489,18 @@ export const submit = mutation({
     referenceId: v.string(),
     status: applicationStatus,
     paymentStatus,
+    /**
+     * Always false now: payment is requested AFTER staff confirm the
+     * appointment (see `appointments.confirmAppointment`). Kept for older
+     * clients; new ones read `awaitingAppointment`.
+     */
     requiresPayment: v.boolean(),
+    awaitingAppointment: v.boolean(),
     total: v.number(),
   }),
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
-    const application = await ctx.db.get(args.applicationId);
-    if (!application) authError("NOT_FOUND", "Application not found.");
-    if (application.userId !== user._id) {
-      authError("FORBIDDEN", "You do not have access to this application.");
-    }
+    const editor = await requireBookingEditor(ctx, args.applicationId);
+    const { user, application } = editor;
 
     // Idempotent-ish: a double-clicked submit button returns the same answer
     // rather than throwing or writing a second statusHistory row.
@@ -435,9 +510,9 @@ export const submit = mutation({
         referenceId: application.referenceId,
         status: application.status,
         paymentStatus: application.paymentStatus,
-        requiresPayment:
-          application.paymentMode === "pay_now" &&
-          application.paymentStatus !== "paid",
+        requiresPayment: false,
+        awaitingAppointment:
+          application.appointment?.status === "awaiting_confirmation",
         total: application.pricing.total,
       };
     }
@@ -445,13 +520,55 @@ export const submit = mutation({
     const now = Date.now();
     const product = await ctx.db.get(application.visaProductId);
     if (!product) authError("NOT_FOUND", "This visa service is no longer available.");
+    // A product hidden since the draft was started is not bookable.
+    if (!product.isPublished) {
+      throw new ConvexError({
+        code: "PRODUCT_UNAVAILABLE",
+        message: "This visa service is not currently open for applications.",
+      });
+    }
 
-    const applicants = await ctx.db
-      .query("applicants")
-      .withIndex("by_application_order", (q) =>
-        q.eq("applicationId", args.applicationId),
-      )
-      .collect();
+    const isPartnerBooking = editor.viaPartner && !!editor.partner;
+
+    const loadApplicants = () =>
+      ctx.db
+        .query("applicants")
+        .withIndex("by_application_order", (q) =>
+          q.eq("applicationId", args.applicationId),
+        )
+        .collect();
+    let applicants = await loadApplicants();
+
+    // A partner booking never collects travellers in the wizard: they come
+    // from the customer's saved profiles (or the customer's own name).
+    let partnerCredentialId: Id<"appointmentCredentials"> | undefined;
+    if (isPartnerBooking && editor.partner) {
+      const partnerCustomer = await ctx.db
+        .query("partnerCustomers")
+        .withIndex("by_partner_user", (q) =>
+          q.eq("partnerId", editor.partner!._id).eq("userId", application.userId),
+        )
+        .first();
+
+      if (applicants.length === 0 && partnerCustomer) {
+        await seedPartnerApplicants(ctx, application, partnerCustomer);
+        applicants = await loadApplicants();
+      }
+
+      partnerCredentialId = application.portalCredentialId;
+      if (!partnerCredentialId && partnerCustomer) {
+        const stored = await ctx.db
+          .query("appointmentCredentials")
+          .withIndex("by_partnerCustomer", (q) =>
+            q.eq("partnerCustomerId", partnerCustomer._id),
+          )
+          .first();
+        if (stored) {
+          partnerCredentialId = stored._id;
+          await ctx.db.patch(application._id, { portalCredentialId: stored._id });
+        }
+      }
+    }
 
     /* ----------------------------- completeness ---------------------------- */
 
@@ -470,7 +587,11 @@ export const submit = mutation({
         missingFields: [...BASE_APPLICANT_FIELDS],
       });
     }
-    if (applicants.length > 0 && applicants.length !== application.travellerCount) {
+    if (
+      !isPartnerBooking &&
+      applicants.length > 0 &&
+      applicants.length !== application.travellerCount
+    ) {
       problems.push(
         `You selected ${application.travellerCount} traveller(s) but added ${applicants.length}.`,
       );
@@ -480,9 +601,11 @@ export const submit = mutation({
     }
 
     for (const applicant of applicants) {
+      // Partner bookings need only a name here; passport details and the
+      // product's required fields are collected after submission.
       const missing = missingApplicantFields(
         applicant,
-        product.requiredApplicantFields,
+        isPartnerBooking ? [] : product.requiredApplicantFields,
       );
       if (missing.length > 0) {
         applicantIssues.push({
@@ -493,11 +616,19 @@ export const submit = mutation({
       }
     }
 
-    const missingDocuments = await collectMissingMandatoryDocuments(
-      ctx,
-      application,
-      applicants,
-    );
+    const missingDocuments = isPartnerBooking
+      ? []
+      : await collectMissingMandatoryDocuments(ctx, application, applicants);
+
+    if (isPartnerBooking && !partnerCredentialId) {
+      problems.push("Add the appointment portal login");
+    }
+
+    // Appointment-first: staff cannot pick a date without the customer's
+    // preferences. (Legacy rows with no appointment are never drafts again.)
+    if ((application.appointment?.preferredDates.length ?? 0) < 1) {
+      problems.push("Choose at least one preferred appointment date");
+    }
 
     const termsAccepted =
       args.acceptTerms === true || application.termsAcceptedAt !== undefined;
@@ -521,7 +652,26 @@ export const submit = mutation({
 
     /* ------------------------------- freeze -------------------------------- */
 
-    const pricing = pricingForProduct(product, applicants.length, now);
+    // Both branches recompute from the catalogue row. A partner booking's
+    // total is its *partner* price — what the agent's customer pays, and what
+    // Razorpay will be asked for — with the base and the margin kept beside
+    // it so a later rate change never rewrites what was earned here.
+    let pricing: PriceBreakdown;
+    let partnerMargin = application.partnerMargin;
+
+    if (editor.viaPartner && editor.partner) {
+      const quote = await resolvePartnerQuote(
+        ctx,
+        editor.partner,
+        product,
+        applicants.length,
+        now,
+      );
+      pricing = quote.breakdown;
+      partnerMargin = marginSnapshot(quote);
+    } else {
+      pricing = pricingForProduct(product, applicants.length, now);
+    }
 
     // Payment status at submission is a function of how the product is sold —
     // never of anything the client sent. `pay_after_confirmation` and
@@ -536,6 +686,13 @@ export const submit = mutation({
       status: "submitted",
       paymentStatus: nextPaymentStatus,
       pricing,
+      ...(partnerMargin ? { partnerMargin } : {}),
+      // Staff pick the date from the preferences; payment follows confirmation.
+      appointment: {
+        ...application.appointment!,
+        status: "awaiting_confirmation" as const,
+        updatedAt: now,
+      },
       travellerCount: applicants.length,
       isDraft: false,
       currentStep: Math.max(application.currentStep, 5),
@@ -548,23 +705,34 @@ export const submit = mutation({
 
     await writeStatusHistory(ctx, submitted, "submitted", {
       fromStatus: "draft",
-      note: "Application submitted by the customer.",
+      note: editor.viaPartner
+        ? `Application submitted by ${editor.partner?.agencyName ?? "a VisaDrive partner"}.`
+        : "Application submitted by the customer.",
       visibleToCustomer: true,
       changedBy: user,
     });
 
     await recountApplicationDocuments(ctx, application._id);
 
-    // Denormalised counter on the user row powers the customer list screen.
-    await ctx.db.patch(user._id, {
-      applicationCount: (user.applicationCount ?? 0) + 1,
-      lastActiveAt: now,
-    });
+    // Denormalised counter on the *owner's* row — the traveller's — which is
+    // what the customer list screen counts. On a partner booking the caller
+    // and the owner are different people, so this cannot use `user`.
+    const owner = await ctx.db.get(submitted.userId);
+    if (owner) {
+      await ctx.db.patch(owner._id, {
+        applicationCount: (owner.applicationCount ?? 0) + 1,
+        lastActiveAt: now,
+      });
+    }
+
+    // Partner-side bookkeeping and the agent's own copy of the confirmation.
+    // A no-op on a direct booking, because `partnerId` is unset.
+    await onPartnerBookingSubmitted(ctx, submitted);
 
     /* ----------------------------- notifications --------------------------- */
 
     await ctx.scheduler.runAfter(0, internal.notifications.dispatch, {
-      userId: user._id,
+      userId: submitted.userId,
       type: NOTIFICATION_TYPES.BOOKING_SUBMITTED,
       title: `Application ${submitted.referenceId} received`,
       body: `We have your ${submitted.visaProductName} application for ${submitted.destinationName}. Our team will review it shortly.`,
@@ -590,8 +758,8 @@ export const submit = mutation({
       referenceId: submitted.referenceId,
       status: submitted.status,
       paymentStatus: submitted.paymentStatus,
-      requiresPayment:
-        submitted.paymentMode === "pay_now" && nextPaymentStatus === "unpaid",
+      requiresPayment: false,
+      awaitingAppointment: true,
       total: pricing.total,
     };
   },
@@ -618,14 +786,41 @@ export const listMine = query({
       stream = stream.filter((q) => q.eq(q.field("isDraft"), false));
     }
 
-    return await stream.paginate(args.paginationOpts);
+    const result = await stream.paginate(args.paginationOpts);
+    // The caller owns these rows as the traveller; never the agent's margin.
+    // Light appointment view: status, date and preferred count — never the
+    // staff note (the full `appointment` object is replaced by the summary).
+    return {
+      ...result,
+      page: result.page.map((a) => {
+        const { appointment: _appointment, ...row } = withoutMargin(a);
+        void _appointment;
+        return {
+          ...row,
+          appointment: appointmentSummary(a),
+          paymentAvailable: isPaymentAvailable(a),
+        };
+      }),
+    };
   },
 });
+
+/**
+ * The agent's frozen margin (what they pay VisaDrive and their markup) must
+ * never reach the end traveller who owns a B2B booking row.
+ */
+function withoutMargin<T extends Doc<"applications">>(
+  application: T,
+): T {
+  const { partnerMargin: _partnerMargin, ...rest } = application;
+  void _partnerMargin;
+  return rest as T;
+}
 
 async function applicationDetail(
   ctx: QueryCtx,
   application: Doc<"applications">,
-  opts: { includeInternal: boolean },
+  opts: { includeInternal: boolean; includeMargin: boolean },
 ) {
   const [applicants, documents, timeline, payments, documentRequests] =
     await Promise.all([
@@ -664,8 +859,14 @@ async function applicationDetail(
         .take(50),
     ]);
 
+  const shaped = opts.includeMargin ? application : withoutMargin(application);
+
   return {
-    application,
+    // `staffNote` is internal: only a staff read keeps it.
+    application: opts.includeInternal ? shaped : withoutStaffNote(shaped),
+    // True when this booking can be paid online right now (appointment
+    // confirmed, or a legacy booking with no appointment record).
+    paymentAvailable: isPaymentAvailable(application),
     applicants,
     documents,
     documentRequests,
@@ -683,6 +884,7 @@ export const getMine = query({
     const access = await requireApplicationAccess(ctx, args.applicationId);
     return await applicationDetail(ctx, access.application, {
       includeInternal: access.viaStaff,
+      includeMargin: access.viaStaff || access.viaPartner,
     });
   },
 });
@@ -706,6 +908,7 @@ export const getByReference = query({
     void user;
     return await applicationDetail(ctx, access.application, {
       includeInternal: access.viaStaff,
+      includeMargin: access.viaStaff || access.viaPartner,
     });
   },
 });
@@ -726,12 +929,10 @@ export const cancelMine = mutation({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
-    const application = await ctx.db.get(args.applicationId);
-    if (!application) authError("NOT_FOUND", "Application not found.");
-    if (application.userId !== user._id) {
-      authError("FORBIDDEN", "You do not have access to this application.");
-    }
+    // The applicant side may walk away: the traveller, or the agent who
+    // booked on their behalf. Both are cancelling their own booking.
+    const editor = await requireBookingEditor(ctx, args.applicationId);
+    const { user, application } = editor;
 
     const from = application.status as ApplicationStatus;
     if (!CUSTOMER_CANCELLABLE.includes(from) || !canTransition(from, "cancelled")) {
@@ -762,10 +963,17 @@ export const cancelMine = mutation({
       action: AUDIT_ACTIONS.APPLICATION_CANCELLED,
       entityType: "application",
       entityId: application._id,
-      summary: `${user.fullName} cancelled ${application.referenceId}`,
+      summary: `${
+        editor.viaPartner ? (editor.partner?.agencyName ?? user.fullName) : user.fullName
+      } cancelled ${application.referenceId}`,
       before: { status: from },
       after: { status: "cancelled", reason: args.reason },
     });
+
+    // A cancelled partner booking stops counting towards their volume.
+    if (application.partnerId) {
+      await recountPartner(ctx, application.partnerId);
+    }
 
     return null;
   },
@@ -781,6 +989,8 @@ const adminFilterArgs = {
   paymentStatus: v.optional(paymentStatus),
   destinationId: v.optional(v.id("destinations")),
   assignedAgentId: v.optional(v.id("users")),
+  /** Only bookings placed by this partner. Needs `partner:view`. */
+  partnerId: v.optional(v.id("partners")),
   dateFrom: v.optional(v.number()),
   dateTo: v.optional(v.number()),
   sort: v.optional(v.union(v.literal("newest"), v.literal("oldest"))),
@@ -793,6 +1003,7 @@ type AdminFilters = {
   paymentStatus?: Doc<"applications">["paymentStatus"];
   destinationId?: Id<"destinations">;
   assignedAgentId?: Id<"users">;
+  partnerId?: Id<"partners">;
   dateFrom?: number;
   dateTo?: number;
   sort?: "newest" | "oldest";
@@ -828,6 +1039,23 @@ function adminStream(ctx: QueryCtx, filters: AdminFilters) {
       .withIndex("by_assignedAgentId", (q) =>
         q.eq("assignedAgentId", assignedAgentId),
       )
+      .order(filters.sort === "oldest" ? "asc" : "desc");
+  }
+
+  if (filters.partnerId) {
+    const partnerId = filters.partnerId;
+    return ctx.db
+      .query("applications")
+      .withIndex("by_partner_createdAt", (q) => {
+        let r = q.eq("partnerId", partnerId);
+        if (filters.dateFrom !== undefined) {
+          r = r.gte("createdAt", filters.dateFrom) as typeof r;
+        }
+        if (filters.dateTo !== undefined) {
+          r = r.lte("createdAt", filters.dateTo) as typeof r;
+        }
+        return r;
+      })
       .order(filters.sort === "oldest" ? "asc" : "desc");
   }
 
@@ -904,6 +1132,10 @@ function applyLeftoverFilters(
   if (assignedAgentId) {
     s = s.filter((q) => q.eq(q.field("assignedAgentId"), assignedAgentId));
   }
+  if (filters.partnerId) {
+    const partnerId = filters.partnerId;
+    s = s.filter((q) => q.eq(q.field("partnerId"), partnerId));
+  }
   if (!options.indexedDates && dateFrom !== undefined) {
     s = s.filter((q) => q.gte(q.field("createdAt"), dateFrom));
   }
@@ -919,6 +1151,7 @@ function streamOptions(filters: AdminFilters) {
   const usingStatusIndex =
     !usingSearch &&
     !filters.assignedAgentId &&
+    !filters.partnerId &&
     !filters.destinationId &&
     !!filters.status;
   const usingDateIndex =
@@ -934,8 +1167,10 @@ function streamOptions(filters: AdminFilters) {
 export const listForAdmin = query({
   args: { paginationOpts: paginationOptsValidator, ...adminFilterArgs },
   handler: async (ctx, args) => {
-    await requirePermission(ctx, PERMISSIONS.APPLICATION_VIEW_ALL);
-
+    const staff = await requirePermission(ctx, PERMISSIONS.APPLICATION_VIEW_ALL);
+    if (args.partnerId && !staff.permissions.has(PERMISSIONS.PARTNER_VIEW)) {
+      authError("FORBIDDEN", "You do not have access to partner bookings.");
+    }
     const filters = args as AdminFilters;
     const options = streamOptions(filters);
     const stream = applyLeftoverFilters(
@@ -968,14 +1203,34 @@ export const listForAdmin = query({
         .map((a) => [a._id as Id<"users">, a.fullName]),
     );
 
+    const partnerIds = [
+      ...new Set(
+        result.page
+          .map((a: Doc<"applications">) => a.partnerId)
+          .filter((id): id is Id<"partners"> => !!id),
+      ),
+    ];
+    const partners = await Promise.all(partnerIds.map((id) => ctx.db.get(id)));
+    const partnerName = new Map(
+      partners
+        .filter((p): p is Doc<"partners"> => p !== null)
+        .map((p) => [p._id as Id<"partners">, p.agencyName]),
+    );
+
     return {
       ...result,
-      page: result.page.map((application: Doc<"applications">) => ({
-        ...application,
-        assignedAgentName: application.assignedAgentId
-          ? (agentName.get(application.assignedAgentId) ?? null)
-          : null,
-      })),
+      page: result.page.map((application: Doc<"applications">) => {
+        // The list never renders the margin, so it never ships it.
+        return {
+          ...withoutMargin(application),
+          assignedAgentName: application.assignedAgentId
+            ? (agentName.get(application.assignedAgentId) ?? null)
+            : null,
+          partnerName: application.partnerId
+            ? (partnerName.get(application.partnerId) ?? null)
+            : null,
+        };
+      }),
     };
   },
 });
@@ -988,16 +1243,24 @@ export const getForAdmin = query({
       authError("FORBIDDEN", "This view is restricted to VisaDrive staff.");
     }
 
+    const permissions = access.staff!.permissions;
+    const canSeeCommercials = permissions.has(PERMISSIONS.PARTNER_PRICING);
+    const canSeePartner = permissions.has(PERMISSIONS.PARTNER_VIEW);
+    // Never ship the frozen margin to staff without the commercial permission.
     const detail = await applicationDetail(ctx, access.application, {
       includeInternal: true,
+      includeMargin: canSeeCommercials,
     });
 
-    const [customer, product, destination, assignedAgent] = await Promise.all([
+    const [customer, product, destination, assignedAgent, partner] = await Promise.all([
       ctx.db.get(access.application.userId),
       ctx.db.get(access.application.visaProductId),
       ctx.db.get(access.application.destinationId),
       access.application.assignedAgentId
         ? ctx.db.get(access.application.assignedAgentId)
+        : Promise.resolve(null),
+      access.application.partnerId
+        ? ctx.db.get(access.application.partnerId)
         : Promise.resolve(null),
     ]);
 
@@ -1010,8 +1273,35 @@ export const getForAdmin = query({
           .collect()
       : [];
 
+    // The partner's own record of the traveller this booking was made for.
+    // `.take(2)` rather than `.unique()`: a duplicate row must not crash the page.
+    const partnerRows = partner
+      ? await ctx.db
+          .query("partnerCustomers")
+          .withIndex("by_partner_user", (q) =>
+            q.eq("partnerId", partner._id).eq("userId", access.application.userId),
+          )
+          .take(2)
+      : [];
+    const partnerCustomer =
+      partnerRows.find((r) => !r.isArchived) ?? partnerRows[0] ?? null;
+
     return {
       ...detail,
+      partnerCustomer: partnerCustomer
+        ? {
+            _id: partnerCustomer._id,
+            fullName: partnerCustomer.fullName,
+            email: partnerCustomer.email,
+            phone: partnerCustomer.phone,
+            reference: partnerCustomer.reference,
+          }
+        : null,
+      /** null = caller lacks the permission; undefined margin = not frozen yet. */
+      commercials:
+        partner && canSeeCommercials
+          ? { partnerMargin: access.application.partnerMargin ?? null }
+          : null,
       customer: customer
         ? {
             _id: customer._id,
@@ -1027,6 +1317,21 @@ export const getForAdmin = query({
       requirements,
       assignedAgent: assignedAgent
         ? { _id: assignedAgent._id, fullName: assignedAgent.fullName }
+        : null,
+      partner: partner && canSeePartner
+        ? {
+            _id: partner._id,
+            partnerCode: partner.partnerCode,
+            agencyName: partner.agencyName,
+            contactPersonName: partner.contactPersonName,
+            contactEmail: partner.contactEmail,
+            contactPhone: partner.contactPhone,
+            businessType: partner.businessType,
+            city: partner.city,
+            country: partner.country,
+            status: partner.status,
+            bookingCount: partner.bookingCount,
+          }
         : null,
       allowedTransitions:
         ALLOWED_TRANSITIONS[access.application.status as ApplicationStatus] ?? [],
@@ -1103,6 +1408,27 @@ async function applyStatusChange(
       dedupeKey: dedupeKeys.applicationStatus(application._id, to),
       applicationId: application._id,
     });
+
+    // The agent who placed a B2B booking gets their own copy, under its own
+    // dedupe key — they are the one the traveller will phone. A no-op on a
+    // direct booking, where `partnerId` is unset.
+    await notifyPartnerOfApplicationEvent(ctx, application, {
+      type:
+        to === "completed"
+          ? NOTIFICATION_TYPES.PARTNER_BOOKING_COMPLETED
+          : NOTIFICATION_TYPES.PARTNER_BOOKING_STATUS_CHANGED,
+      title: `${application.referenceId}: ${config.label}`,
+      body: `${application.customerName} — ${args.note?.trim() || config.description}`,
+      dedupeKey: dedupeKeys.partnerBookingStatus(application._id, to),
+      statusLabel: config.label,
+      reason: args.note?.trim(),
+    });
+  }
+
+  // Volume and margin exclude cancelled bookings, so a cancellation from the
+  // CRM has to move the partner's counters too.
+  if (application.partnerId && (to === "cancelled" || to === "completed")) {
+    await recountPartner(ctx, application.partnerId);
   }
 }
 
@@ -1152,6 +1478,107 @@ export const updateStatus = mutation({
       visibleToCustomer: args.visibleToCustomer ?? true,
       actor: access.user,
       force: force && !canTransition(from, to),
+    });
+
+    return null;
+  },
+});
+
+/**
+ * Staff correcting the trip details on a submitted application.
+ *
+ * The customer's own route into these fields is `saveDraftStep`, which stops
+ * at submission — after that the booking is the office's to correct, usually
+ * because the customer phoned in a date change. Deliberately the same
+ * allow-list of columns: `status`, `paymentStatus`, `pricing` and
+ * `travellerCount` are not reachable here either, because each of them has a
+ * mutation of its own that does the arithmetic or the transition check.
+ */
+export const updateTripDetails = mutation({
+  args: {
+    applicationId: v.id("applications"),
+    patch: v.object({
+      departureCountry: v.optional(v.string()),
+      travelPurpose: v.optional(v.string()),
+      intendedArrivalDate: v.optional(v.union(v.number(), v.null())),
+      intendedDepartureDate: v.optional(v.union(v.number(), v.null())),
+      previousTravelHistory: v.optional(v.string()),
+      hasPreviousVisaRejection: v.optional(v.boolean()),
+      previousVisaRejectionNote: v.optional(v.string()),
+      customerPhone: v.optional(v.string()),
+    }),
+    note: v.optional(v.string()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const access = await requireApplicationAccess(ctx, args.applicationId, {
+      write: true,
+    });
+    const application = access.application;
+
+    const patch: Partial<Doc<"applications">> = { updatedAt: Date.now() };
+    const before: Record<string, unknown> = {};
+    const after: Record<string, unknown> = {};
+
+    const text = (value: string | undefined) => {
+      const trimmed = value?.trim();
+      return trimmed && trimmed.length > 0 ? trimmed : undefined;
+    };
+
+    for (const key of [
+      "departureCountry",
+      "travelPurpose",
+      "previousTravelHistory",
+      "previousVisaRejectionNote",
+      "customerPhone",
+    ] as const) {
+      const value = args.patch[key];
+      if (value === undefined) continue;
+      patch[key] = text(value);
+      before[key] = application[key];
+      after[key] = patch[key];
+    }
+
+    for (const key of ["intendedArrivalDate", "intendedDepartureDate"] as const) {
+      const value = args.patch[key];
+      if (value === undefined) continue;
+      // `null` clears the date; the schema column is optional, and `undefined`
+      // in a patch is how Convex removes it.
+      patch[key] = value === null ? undefined : value;
+      before[key] = application[key];
+      after[key] = patch[key];
+    }
+
+    if (args.patch.hasPreviousVisaRejection !== undefined) {
+      patch.hasPreviousVisaRejection = args.patch.hasPreviousVisaRejection;
+      before.hasPreviousVisaRejection = application.hasPreviousVisaRejection;
+      after.hasPreviousVisaRejection = args.patch.hasPreviousVisaRejection;
+    }
+
+    const arrival = patch.intendedArrivalDate ?? application.intendedArrivalDate;
+    const departure =
+      patch.intendedDepartureDate ?? application.intendedDepartureDate;
+    if (arrival !== undefined && departure !== undefined && departure < arrival) {
+      throw new ConvexError({
+        code: "VALIDATION",
+        message: "The return date cannot be before the arrival date.",
+      });
+    }
+
+    if (Object.keys(after).length === 0) return null;
+
+    await ctx.db.patch(application._id, patch);
+
+    await recordAudit(ctx, {
+      actor: access.user,
+      action: "application.trip_details_updated",
+      entityType: "application",
+      entityId: application._id,
+      summary: `${access.user.fullName} corrected the trip details on ${application.referenceId}${
+        args.note?.trim() ? ` — ${args.note.trim()}` : ""
+      }`,
+      before,
+      after,
     });
 
     return null;

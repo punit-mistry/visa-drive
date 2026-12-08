@@ -4,7 +4,16 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "convex/react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { BookOpen, ExternalLink, Globe2, Plane, Search, X } from "lucide-react";
+import {
+  BookOpen,
+  ExternalLink,
+  Globe2,
+  Pencil,
+  Plane,
+  Plus,
+  Search,
+  X,
+} from "lucide-react";
 
 import { api } from "@/convex/_generated/api";
 import type { Doc, Id } from "@/convex/_generated/dataModel";
@@ -12,12 +21,20 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  DestinationDialog,
+  ProductDialog,
+  PublishToggle,
+  VISA_CATEGORIES,
+} from "@/components/admin/catalogue-dialogs";
 import { PageHeader } from "@/components/shared/page-header";
 import { DemoContentBadge } from "@/components/shared/status-badge";
 import { DataTable } from "@/components/tables/data-table";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { useDebounce } from "@/hooks/use-debounce";
 import { formatDate, titleCase } from "@/lib/helpers/format";
 import { formatMoney } from "@/lib/helpers/pricing";
+import { PERMISSIONS } from "@/lib/constants/roles";
 
 type DestinationRow = Doc<"destinations"> & {
   productCount: number;
@@ -32,20 +49,11 @@ type ProductRow = Doc<"visaProducts"> & {
 const selectClass =
   "flex h-9 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-brand";
 
-const VISA_CATEGORIES = [
-  "tourist",
-  "business",
-  "student",
-  "transit",
-  "medical",
-  "work",
-  "exchange_visitor",
-  "service",
-  "other",
-] as const;
-
 export default function AdminCataloguePage() {
   const [tab, setTab] = useState("destinations");
+  const { can } = useCurrentUser();
+  const canEdit = can(PERMISSIONS.CATALOGUE_EDIT);
+  const canPublish = can(PERMISSIONS.CATALOGUE_PUBLISH);
 
   const [destinationSearch, setDestinationSearch] = useState("");
   const [destinationPublished, setDestinationPublished] = useState<"" | "true" | "false">("");
@@ -154,16 +162,37 @@ export default function AdminCataloguePage() {
         id: "open",
         header: "",
         cell: ({ row }) => (
-          <Button asChild variant="ghost" size="sm">
-            <Link href={`/destinations/${row.original.slug}`} target="_blank">
-              View
-              <ExternalLink className="size-3.5" aria-hidden />
-            </Link>
-          </Button>
+          <div className="flex items-center justify-end gap-1">
+            {canEdit && (
+              <DestinationDialog
+                destination={row.original}
+                trigger={
+                  <Button variant="ghost" size="sm">
+                    <Pencil className="size-3.5" aria-hidden />
+                    Edit
+                  </Button>
+                }
+              />
+            )}
+            {canPublish && (
+              <PublishToggle
+                kind="destination"
+                id={row.original._id}
+                name={row.original.name}
+                isPublished={row.original.isPublished}
+              />
+            )}
+            <Button asChild variant="ghost" size="sm">
+              <Link href={`/destinations/${row.original.slug}`} target="_blank">
+                View
+                <ExternalLink className="size-3.5" aria-hidden />
+              </Link>
+            </Button>
+          </div>
         ),
       },
     ],
-    [],
+    [canEdit, canPublish],
   );
 
   const productColumns = useMemo<ColumnDef<ProductRow>[]>(
@@ -245,21 +274,44 @@ export default function AdminCataloguePage() {
       {
         id: "open",
         header: "",
-        cell: ({ row }) =>
-          row.original.destination ? (
-            <Button asChild variant="ghost" size="sm">
-              <Link
-                href={`/destinations/${row.original.destinationSlug}/${row.original.slug}`}
-                target="_blank"
-              >
-                View
-                <ExternalLink className="size-3.5" aria-hidden />
-              </Link>
-            </Button>
-          ) : null,
+        cell: ({ row }) => (
+          <div className="flex items-center justify-end gap-1">
+            {canEdit && (
+              <ProductDialog
+                product={row.original}
+                destinations={allDestinations ?? []}
+                trigger={
+                  <Button variant="ghost" size="sm">
+                    <Pencil className="size-3.5" aria-hidden />
+                    Edit
+                  </Button>
+                }
+              />
+            )}
+            {canPublish && (
+              <PublishToggle
+                kind="product"
+                id={row.original._id}
+                name={row.original.name}
+                isPublished={row.original.isPublished}
+              />
+            )}
+            {row.original.destination && (
+              <Button asChild variant="ghost" size="sm">
+                <Link
+                  href={`/destinations/${row.original.destinationSlug}/${row.original.slug}`}
+                  target="_blank"
+                >
+                  View
+                  <ExternalLink className="size-3.5" aria-hidden />
+                </Link>
+              </Button>
+            )}
+          </div>
+        ),
       },
     ],
-    [],
+    [canEdit, canPublish, allDestinations],
   );
 
   const destinationFiltersActive =
@@ -283,7 +335,31 @@ export default function AdminCataloguePage() {
     <div className="space-y-6">
       <PageHeader
         title="Catalogue"
-        description="Destinations and the visa products customers can book. Content is read-only here; publish changes from the catalogue editor."
+        description="Destinations and the visa products customers can book. Hidden items disappear from the public site and cannot be booked; bookings already made are unaffected."
+        actions={
+          canEdit ? (
+            tab === "destinations" ? (
+              <DestinationDialog
+                trigger={
+                  <Button>
+                    <Plus className="size-4" aria-hidden />
+                    Add destination
+                  </Button>
+                }
+              />
+            ) : (
+              <ProductDialog
+                destinations={allDestinations ?? []}
+                trigger={
+                  <Button>
+                    <Plus className="size-4" aria-hidden />
+                    Add visa product
+                  </Button>
+                }
+              />
+            )
+          ) : undefined
+        }
       />
 
       <Tabs value={tab} onValueChange={setTab}>

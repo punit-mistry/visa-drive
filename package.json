@@ -6,7 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "whatsapp:env": "node tools/sync-whatsapp-env.mjs",
+    "whatsapp:setup": "node tools/sync-whatsapp-env.mjs && node tools/configure-whatsapp-meta.mjs"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.9.23",
@@ -19,6 +23,7 @@
     "cn": "^0.5.2",
     "convex": "^1.49.0",
     "date-fns": "^4.4.0",
+    "lenis": "^1.3.27",
     "lucide-react": "^1.66.0",
     "motion": "^14.9.0",
     "nanoid": "^6.0.2",
@@ -39,14 +44,26 @@
     "vaul": "^1.1.2",
     "zod": "^4.6.7"
   },
+  "//browserslist": "Everything VisaDrive's customers actually use. Without it Next downlevels modern syntax and ships polyfills for Array.prototype.at and friends to browsers that have had them for years — dead weight on a phone.",
+  "browserslist": [
+    "chrome >= 111",
+    "edge >= 111",
+    "firefox >= 113",
+    "safari >= 16.4",
+    "ios_saf >= 16.4",
+    "and_chr >= 111"
+  ],
   "devDependencies": {
+    "@edge-runtime/vm": "^5.0.0",
     "@tailwindcss/turbopack": "^4",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "convex-test": "^0.0.38",
     "eslint": "^9",
     "eslint-config-next": "16.4.4",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "^3.2.7"
   }
 }

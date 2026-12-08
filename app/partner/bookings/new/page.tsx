@@ -1,0 +1,1023 @@
+"use client";
+
+import { Suspense, useCallback, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useMutation, useQuery } from "convex/react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  FileText,
+  Info,
+  Loader2,
+  Minus,
+  Plus,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { toast } from "sonner";
+
+import { api } from "@/convex/_generated/api";
+import type { Doc, Id } from "@/convex/_generated/dataModel";
+import { AppointmentPreferencesForm } from "@/components/booking/appointment-preferences-form";
+import { PortalCredentialsForm } from "@/components/booking/portal-credentials-form";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Separator } from "@/components/ui/separator";
+import { FieldError } from "@/components/shared/form-field";
+import { IncompleteChecklist } from "@/components/shared/incomplete-checklist";
+import { PageHeader } from "@/components/shared/page-header";
+import { DemoContentBadge } from "@/components/shared/status-badge";
+import { EmptyState, ListSkeleton } from "@/components/shared/states";
+import { useDebounce } from "@/hooks/use-debounce";
+import { useValidation, type FieldErrors } from "@/hooks/use-validation";
+import { formatDate } from "@/lib/helpers/format";
+import { formatMoney } from "@/lib/helpers/pricing";
+import { formatMarginPercent } from "@/lib/helpers/partner-pricing";
+import { cn } from "@/lib/utils";
+import {
+  friendlyError,
+  incompleteApplicationSummary,
+  parseIncompleteApplication,
+  pruneIncomplete,
+  type IncompleteApplication,
+} from "@/lib/helpers/error-messages";
+
+/* ============================================================================
+ * The partner booking wizard.
+ *
+ * Three steps, one draft application behind them:
+ *   1. the customer's appointment-portal login,
+ *   2. preferred / unavailable appointment dates (+ previous refusal),
+ *   3. review and submit — no payment now; it opens once VisaDrive confirms
+ *      an appointment date.
+ *
+ * Who the booking is for and which service are *context*, not steps: they sit
+ * in the header bar above the stepper. The wizard never asks for customer
+ * details, travellers, passports or documents — those live on the Customers
+ * pages, and `applications.submit` builds the applicants from the customer's
+ * saved travellers.
+ *
+ * Pricing is displayed, never submitted. Every figure on screen came from
+ * `partnerPricing.myProduct`, and `partnerBookings.createDraft` recomputes it
+ * server-side before writing anything.
+ * ========================================================================== */
+
+const STEP_CREDENTIALS = 1;
+const STEP_DATES = 2;
+const STEP_REVIEW = 3;
+
+const STEPS = [
+  { id: STEP_CREDENTIALS, label: "Appointment portal login" },
+  { id: STEP_DATES, label: "Appointment dates" },
+  { id: STEP_REVIEW, label: "Payment after appointment" },
+] as const;
+
+type DraftPayload =
+  | {
+      application: Doc<"applications">;
+      applicants: Doc<"applicants">[];
+      documents: Doc<"documents">[];
+      product: Doc<"visaProducts"> | null;
+      requirements: Doc<"visaRequirements">[];
+      destination: Doc<"destinations"> | null;
+    }
+  | undefined;
+
+export default function PartnerNewBookingPage() {
+  return (
+    <Suspense fallback={<ListSkeleton rows={6} />}>
+      <NewBookingWizard />
+    </Suspense>
+  );
+}
+
+function NewBookingWizard() {
+  const router = useRouter();
+  const params = useSearchParams();
+
+  const draftParam = params.get("draft");
+  const productParam = params.get("product");
+  const customerParam = params.get("customer");
+
+  const [step, setStep] = useState(STEP_CREDENTIALS);
+  const [visaProductId, setVisaProductId] = useState<Id<"visaProducts"> | null>(
+    productParam ? (productParam as Id<"visaProducts">) : null,
+  );
+  const [manualCount, setManualCount] = useState<number | null>(null);
+  const [partnerCustomerId, setPartnerCustomerId] =
+    useState<Id<"partnerCustomers"> | null>(
+      customerParam ? (customerParam as Id<"partnerCustomers">) : null,
+    );
+  const [applicationId, setApplicationId] = useState<Id<"applications"> | null>(
+    draftParam ? (draftParam as Id<"applications">) : null,
+  );
+  const [creating, setCreating] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [incomplete, setIncomplete] = useState<IncompleteApplication | null>(null);
+  const [datesDirty, setDatesDirty] = useState(false);
+
+  const createDraft = useMutation(api.partnerBookings.createDraft);
+  const submit = useMutation(api.applications.submit);
+  const discardDraft = useMutation(api.partnerBookings.discardDraft);
+  const setPreferences = useMutation(api.appointments.setAppointmentPreferences);
+
+  // Once a draft exists it is the source of truth for product, travellers and
+  // customer — so a reload, or a partner coming back tomorrow, resumes
+  // exactly where they were.
+  const draft = useQuery(
+    api.applications.getDraft,
+    applicationId ? { applicationId } : "skip",
+  );
+  const draftApplication = draft?.application ?? null;
+
+  const savedTravellers = useQuery(
+    api.partnerBookings.listCustomerTravellers,
+    partnerCustomerId && !applicationId ? { partnerCustomerId } : "skip",
+  );
+
+  const effectiveProductId = draftApplication?.visaProductId ?? visaProductId;
+  const travellerCount =
+    draftApplication?.travellerCount ??
+    manualCount ??
+    Math.max(1, savedTravellers?.length ?? 1);
+
+  const credentials = useQuery(
+    api.appointmentCredentials.getSummary,
+    applicationId ? { target: { kind: "application", applicationId } } : "skip",
+  );
+
+  const quote = useQuery(
+    api.partnerPricing.myProduct,
+    effectiveProductId ? { visaProductId: effectiveProductId, travellerCount } : "skip",
+  );
+
+  // The refused-submit checklist, minus whatever has been fixed since.
+  const preferredCount = draftApplication?.appointment?.preferredDates.length ?? 0;
+  const liveIncomplete = useMemo(() => {
+    if (!incomplete) return null;
+    return pruneIncomplete(incomplete, {
+      travellers: [],
+      uploaded: [],
+      termsAccepted,
+      travellerCount,
+      hasPreferredDates: preferredCount > 0,
+      hasCredentials: credentials?.exists === true,
+    });
+  }, [incomplete, termsAccepted, travellerCount, preferredCount, credentials]);
+
+  // Validated when Submit is clicked, then live: the button is never disabled
+  // for a reason the user cannot see.
+  const validateStep = useCallback((): FieldErrors => {
+    const errors: FieldErrors = {};
+    if (step === STEP_REVIEW && !termsAccepted) {
+      errors["partner-terms"] =
+        "Confirm the customer's details are correct and the customer agreed to the terms.";
+    }
+    return errors;
+  }, [step, termsAccepted]);
+  const { errors, check } = useValidation(validateStep, step);
+
+  async function startBooking() {
+    if (applicationId || !visaProductId || !partnerCustomerId) return;
+    setCreating(true);
+    try {
+      const result = await createDraft({
+        visaProductId,
+        travellerCount,
+        partnerCustomerId,
+      });
+      setApplicationId(result.applicationId);
+      setPartnerCustomerId(result.partnerCustomerId);
+      setStep(STEP_CREDENTIALS);
+      toast.success(
+        result.reused
+          ? `Resuming ${result.referenceId}.`
+          : `Booking ${result.referenceId} started.`,
+        {
+          description: `${formatMoney(result.partnerPrice, result.currency)} · your margin ${formatMoney(
+            result.marginAmount,
+            result.currency,
+          )}.`,
+        },
+      );
+    } catch (error) {
+      toast.error(friendlyError(error, "Could not start the booking."));
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function discard() {
+    if (!applicationId) return;
+    if (!window.confirm("Discard this draft booking so you can change the customer or service?")) {
+      return;
+    }
+    try {
+      await discardDraft({ applicationId });
+      toast.success("Draft discarded.");
+      setApplicationId(null);
+      setManualCount(null);
+      setIncomplete(null);
+      setTermsAccepted(false);
+      setStep(STEP_CREDENTIALS);
+      router.replace(
+        customerParam
+          ? `/partner/bookings/new?customer=${customerParam}`
+          : "/partner/bookings/new",
+      );
+    } catch (error) {
+      toast.error(friendlyError(error, "Could not discard the draft."));
+    }
+  }
+
+  function goNext() {
+    if (step === STEP_CREDENTIALS && !credentials?.exists) {
+      toast.error("Save the customer's appointment portal login to continue.");
+      return;
+    }
+    setStep((current) => Math.min(current + 1, STEPS.length));
+  }
+
+  async function handleSubmit() {
+    if (!applicationId) return;
+    if (!check()) return;
+
+    setSubmitting(true);
+    setIncomplete(null);
+    try {
+      const result = await submit({ applicationId, acceptTerms: true });
+      toast.success(`Booking ${result.referenceId} submitted.`, {
+        description: "VisaDrive will confirm the appointment date; payment opens after that.",
+      });
+      router.push(`/partner/bookings/${result.applicationId}`);
+    } catch (error) {
+      const details = parseIncompleteApplication(error);
+      if (details) {
+        setIncomplete(details);
+        toast.error(incompleteApplicationSummary(details));
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        toast.error(friendlyError(error, "Could not submit the booking."));
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        breadcrumbs={[
+          { label: "Bookings", href: "/partner/bookings" },
+          { label: "New booking" },
+        ]}
+        title="New booking"
+        description="Book a visa appointment for one of your customers."
+      />
+
+      <BookingContextBar
+        applicationId={applicationId}
+        draftApplication={draftApplication}
+        partnerCustomerId={partnerCustomerId}
+        onCustomer={setPartnerCustomerId}
+        visaProductId={effectiveProductId}
+        onProduct={setVisaProductId}
+        travellerCount={travellerCount}
+        onTravellerCount={setManualCount}
+        creating={creating}
+        onStart={startBooking}
+        onDiscard={discard}
+      />
+
+      {applicationId ? (
+        <>
+          <Stepper current={step} onJump={setStep} />
+
+          {liveIncomplete && (
+            <IncompleteChecklist
+              info={liveIncomplete}
+              onFixDates={() => {
+                setStep(STEP_DATES);
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+              onFixCredentials={() => {
+                setStep(STEP_CREDENTIALS);
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+            />
+          )}
+
+          <div className="grid gap-6 lg:grid-cols-3">
+            <div className="space-y-6 lg:col-span-2">
+              {step === STEP_CREDENTIALS && (
+                <Card>
+                  <CardContent className="space-y-5 p-5">
+                    <div>
+                      <h2 className="text-base font-semibold tracking-tight">
+                        Appointment portal login
+                      </h2>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        VisaDrive books the appointment on the official site with
+                        the customer&apos;s login: their ID, password and three
+                        security questions. If it is already saved for this
+                        customer you can continue; update it if it changed.
+                      </p>
+                    </div>
+                    <PortalCredentialsForm
+                      target={{ kind: "application", applicationId }}
+                    />
+                    {credentials !== undefined && !credentials.exists && (
+                      <p className="text-xs text-muted-foreground">
+                        Save the login to continue. We cannot book an appointment
+                        without it.
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+
+              {step === STEP_DATES && (
+                <Card>
+                  <CardContent className="space-y-5 p-5">
+                    <div>
+                      <h2 className="text-base font-semibold tracking-tight">
+                        Appointment dates
+                      </h2>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        Pick the days the customer would like an appointment, and
+                        any days they cannot do. A preferred date is not a
+                        confirmed appointment: the VisaDrive team confirms one.
+                      </p>
+                    </div>
+                    <AppointmentPreferencesForm
+                      initial={{
+                        preferredDates: draftApplication?.appointment?.preferredDates ?? [],
+                        unavailableDates: draftApplication?.appointment?.unavailableDates ?? [],
+                        hasPreviousVisaRejection: draftApplication?.hasPreviousVisaRejection,
+                        previousVisaRejectionNote: draftApplication?.previousVisaRejectionNote,
+                      }}
+                      saveLabel="Save and continue"
+                      onSave={(values) => setPreferences({ applicationId, ...values })}
+                      onSaved={() => {
+                        setDatesDirty(false);
+                        setStep(STEP_REVIEW);
+                      }}
+                      onDirtyChange={setDatesDirty}
+                      secondaryAction={
+                        <Button variant="ghost" onClick={() => setStep(STEP_CREDENTIALS)}>
+                          <ArrowLeft className="size-4" aria-hidden />
+                          Back
+                        </Button>
+                      }
+                    />
+                    {datesDirty && (
+                      <p className="text-xs text-muted-foreground">
+                        You have unsaved date changes.
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+
+              {step === STEP_REVIEW && (
+                <ReviewStep
+                  draft={draft}
+                  credentials={credentials}
+                  termsAccepted={termsAccepted}
+                  onTermsAccepted={setTermsAccepted}
+                  error={errors["partner-terms"]}
+                />
+              )}
+
+              {step !== STEP_DATES && (
+                <div className="flex items-center justify-between gap-3">
+                  <Button
+                    variant="outline"
+                    onClick={() => setStep((current) => Math.max(STEP_CREDENTIALS, current - 1))}
+                    disabled={step === STEP_CREDENTIALS || submitting}
+                  >
+                    <ArrowLeft className="size-4" aria-hidden />
+                    Back
+                  </Button>
+
+                  {step < STEP_REVIEW ? (
+                    <Button
+                      onClick={goNext}
+                      disabled={step === STEP_CREDENTIALS && !credentials?.exists}
+                    >
+                      Continue
+                      <ArrowRight className="size-4" aria-hidden />
+                    </Button>
+                  ) : (
+                    <Button onClick={handleSubmit} disabled={submitting}>
+                      {submitting && <Loader2 className="size-4 animate-spin" aria-hidden />}
+                      {submitting ? "Submitting…" : "Submit booking"}
+                      {!submitting && <Check className="size-4" aria-hidden />}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="lg:sticky lg:top-24 lg:self-start">
+              <QuoteSummary quote={quote} travellerCount={travellerCount} />
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-3">
+          <div className="lg:col-span-2">
+            <EmptyState
+              icon={FileText}
+              title="Choose who and what to book"
+              description="Pick a customer and a visa service above, then start the booking."
+            />
+          </div>
+          <div className="lg:sticky lg:top-24 lg:self-start">
+            <QuoteSummary quote={quote} travellerCount={travellerCount} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                               booking context                              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * "Booking for <customer> · <service> · <n> traveller(s)". Before a draft
+ * exists these are editable; once it does they are locked and the only way to
+ * change them is to discard the draft.
+ */
+function BookingContextBar({
+  applicationId,
+  draftApplication,
+  partnerCustomerId,
+  onCustomer,
+  visaProductId,
+  onProduct,
+  travellerCount,
+  onTravellerCount,
+  creating,
+  onStart,
+  onDiscard,
+}: {
+  applicationId: Id<"applications"> | null;
+  draftApplication: Doc<"applications"> | null;
+  partnerCustomerId: Id<"partnerCustomers"> | null;
+  onCustomer: (id: Id<"partnerCustomers"> | null) => void;
+  visaProductId: Id<"visaProducts"> | null;
+  onProduct: (id: Id<"visaProducts"> | null) => void;
+  travellerCount: number;
+  onTravellerCount: (count: number) => void;
+  creating: boolean;
+  onStart: () => void;
+  onDiscard: () => void;
+}) {
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebounce(search);
+  const locked = !!applicationId;
+
+  const customers = useQuery(
+    api.partnerBookings.listMyCustomers,
+    locked || partnerCustomerId
+      ? "skip"
+      : {
+          paginationOpts: { numItems: 50, cursor: null },
+          search: debouncedSearch.trim() || undefined,
+        },
+  );
+  const chosenCustomer = useQuery(
+    api.partnerBookings.myCustomer,
+    partnerCustomerId && !locked ? { partnerCustomerId } : "skip",
+  );
+  const catalogue = useQuery(
+    api.partnerPricing.myCatalogue,
+    locked ? "skip" : {},
+  );
+
+  const customerName = locked
+    ? (draftApplication?.customerName ?? "…")
+    : (chosenCustomer?.customer.fullName ?? null);
+  const serviceName = locked
+    ? draftApplication?.visaProductName
+    : catalogue?.rows.find((r) => r.visaProductId === visaProductId)?.productName;
+
+  const canStart = !locked && !!partnerCustomerId && !!visaProductId;
+
+  return (
+    <Card>
+      <CardContent className="space-y-4 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm">
+            <span className="text-muted-foreground">Booking for </span>
+            <span className="font-medium">{customerName ?? "choose a customer"}</span>
+            <span className="text-muted-foreground"> · </span>
+            <span className="font-medium">{serviceName ?? "choose a service"}</span>
+            <span className="text-muted-foreground"> · </span>
+            <span className="font-medium tabular-nums">
+              {travellerCount} traveller{travellerCount === 1 ? "" : "s"}
+            </span>
+          </p>
+          {locked && draftApplication?.isDraft && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-destructive"
+              onClick={onDiscard}
+            >
+              <Trash2 className="size-3.5" aria-hidden />
+              Discard draft
+            </Button>
+          )}
+        </div>
+
+        {locked ? (
+          <p className="text-xs text-muted-foreground">
+            The customer and service are fixed once a booking is started. Discard
+            the draft to change them.
+          </p>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-[1fr_1fr_auto_auto] md:items-end">
+            <div className="space-y-1.5">
+              <Label htmlFor="booking-customer" className="text-xs">
+                Customer
+              </Label>
+              {partnerCustomerId ? (
+                <div className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate rounded-md border border-input px-3 py-2 text-sm">
+                    {chosenCustomer?.customer.fullName ?? "…"}
+                  </span>
+                  <Button variant="outline" size="sm" onClick={() => onCustomer(null)}>
+                    Change
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="relative">
+                    <Search
+                      className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                      aria-hidden
+                    />
+                    <Input
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="Search your customers"
+                      className="pl-9"
+                      aria-label="Search your customers"
+                    />
+                  </div>
+                  <select
+                    id="booking-customer"
+                    value=""
+                    onChange={(e) =>
+                      e.target.value &&
+                      onCustomer(e.target.value as Id<"partnerCustomers">)
+                    }
+                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-brand"
+                  >
+                    <option value="">
+                      {customers === undefined
+                        ? "Loading customers…"
+                        : customers.page.length === 0
+                          ? "No customers found"
+                          : "Select a customer"}
+                    </option>
+                    {(customers?.page ?? []).map((c) => (
+                      <option key={c._id} value={c._id}>
+                        {c.fullName} · {c.email}
+                      </option>
+                    ))}
+                  </select>
+                  <Link
+                    href="/partner/customers"
+                    className="inline-block text-xs font-medium text-brand hover:text-brand-deep focus-brand"
+                  >
+                    Add customer
+                  </Link>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="booking-service" className="text-xs">
+                Visa service
+              </Label>
+              <select
+                id="booking-service"
+                value={visaProductId ?? ""}
+                onChange={(e) =>
+                  onProduct(
+                    e.target.value ? (e.target.value as Id<"visaProducts">) : null,
+                  )
+                }
+                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-brand"
+              >
+                <option value="">
+                  {catalogue === undefined ? "Loading services…" : "Select a service"}
+                </option>
+                {(catalogue?.rows ?? []).map((row) => (
+                  <option key={row.visaProductId} value={row.visaProductId}>
+                    {row.destinationName} · {row.productName} ·{" "}
+                    {formatMoney(row.partnerPrice, row.currency)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs">Travellers</Label>
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="size-9"
+                  aria-label="Fewer travellers"
+                  disabled={travellerCount <= 1}
+                  onClick={() => onTravellerCount(Math.max(1, travellerCount - 1))}
+                >
+                  <Minus className="size-4" aria-hidden />
+                </Button>
+                <span className="w-8 text-center text-sm font-medium tabular-nums">
+                  {travellerCount}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="size-9"
+                  aria-label="More travellers"
+                  disabled={travellerCount >= 20}
+                  onClick={() => onTravellerCount(Math.min(20, travellerCount + 1))}
+                >
+                  <Plus className="size-4" aria-hidden />
+                </Button>
+              </div>
+            </div>
+
+            <Button onClick={onStart} disabled={!canStart || creating}>
+              {creating && <Loader2 className="size-4 animate-spin" aria-hidden />}
+              Start booking
+              {!creating && <ArrowRight className="size-4" aria-hidden />}
+            </Button>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                   stepper                                  */
+/* -------------------------------------------------------------------------- */
+
+function Stepper({
+  current,
+  onJump,
+}: {
+  current: number;
+  onJump: (id: number) => void;
+}) {
+  return (
+    <ol className="scrollbar-thin flex gap-2 overflow-x-auto pb-1">
+      {STEPS.map((step) => {
+        const done = step.id < current;
+        const active = step.id === current;
+
+        return (
+          <li key={step.id} className="shrink-0">
+            <button
+              type="button"
+              onClick={() => onJump(step.id)}
+              aria-current={active ? "step" : undefined}
+              className={cn(
+                "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors focus-brand",
+                active
+                  ? "border-brand/25 bg-brand-tint text-brand-deep"
+                  : done
+                    ? "border-border bg-background text-foreground"
+                    : "border-border bg-background text-muted-foreground",
+              )}
+            >
+              <span
+                className={cn(
+                  "flex size-5 items-center justify-center rounded-full text-[11px] tabular-nums",
+                  active
+                    ? "bg-brand text-brand-foreground"
+                    : done
+                      ? "bg-success text-white"
+                      : "bg-muted text-muted-foreground",
+                )}
+                aria-hidden
+              >
+                {done ? <Check className="size-3" /> : step.id}
+              </span>
+              {step.label}
+            </button>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                         step 3: payment after appointment                  */
+/* -------------------------------------------------------------------------- */
+
+function ReviewStep({
+  draft,
+  credentials,
+  termsAccepted,
+  onTermsAccepted,
+  error,
+}: {
+  draft: DraftPayload;
+  credentials: { exists: boolean; loginIdHint: string | null } | undefined;
+  termsAccepted: boolean;
+  onTermsAccepted: (value: boolean) => void;
+  error?: string;
+}) {
+  if (!draft) return <ListSkeleton rows={4} />;
+
+  const { application } = draft;
+  const margin = application.partnerMargin;
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardContent className="space-y-5 p-5">
+          <div>
+            <h2 className="text-base font-semibold tracking-tight">
+              Review and submit
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Check everything before this goes to the VisaDrive team.
+            </p>
+          </div>
+
+          <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+            <ReviewRow label="Customer">{application.customerName}</ReviewRow>
+            <ReviewRow label="Service">
+              {application.visaProductName}
+              <span className="text-muted-foreground">
+                {" "}
+                · {application.destinationName}
+              </span>
+            </ReviewRow>
+            <ReviewRow label="Travellers">{application.travellerCount}</ReviewRow>
+            <ReviewRow label="Appointment portal login">
+              {credentials?.exists ? (
+                <span className="font-mono">{credentials.loginIdHint ?? "Saved"}</span>
+              ) : (
+                <span className="text-destructive">Not saved yet</span>
+              )}
+            </ReviewRow>
+            <ReviewRow label="Preferred dates">
+              {(application.appointment?.preferredDates ?? []).length === 0 ? (
+                <span className="text-destructive">None chosen yet</span>
+              ) : (
+                (application.appointment?.preferredDates ?? [])
+                  .map((d) => formatDate(d))
+                  .join(", ")
+              )}
+            </ReviewRow>
+            <ReviewRow label="Unavailable dates">
+              {(application.appointment?.unavailableDates ?? []).length === 0
+                ? "None"
+                : (application.appointment?.unavailableDates ?? [])
+                    .map((d) => formatDate(d))
+                    .join(", ")}
+            </ReviewRow>
+            <ReviewRow label="Previous visa refusal">
+              {application.hasPreviousVisaRejection === undefined
+                ? "Not answered"
+                : application.hasPreviousVisaRejection
+                  ? "Yes"
+                  : "No"}
+            </ReviewRow>
+          </dl>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="space-y-4 p-5">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+            What this booking is worth
+          </p>
+          <dl className="space-y-2.5 text-sm">
+            <div className="flex items-baseline justify-between gap-4">
+              <dt className="text-muted-foreground">VisaDrive base price</dt>
+              <dd className="tabular-nums">
+                {formatMoney(
+                  margin?.basePrice ?? application.pricing.total,
+                  application.pricing.currency,
+                )}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4">
+              <dt className="text-muted-foreground">Your customer pays</dt>
+              <dd className="font-semibold tabular-nums">
+                {formatMoney(
+                  application.pricing.total,
+                  application.pricing.currency,
+                )}
+              </dd>
+            </div>
+            {margin && margin.marginAmount > 0 && (
+              <div className="flex items-baseline justify-between gap-4 border-t border-border pt-2.5">
+                <dt className="text-muted-foreground">Your margin</dt>
+                <dd className="font-semibold tabular-nums text-success">
+                  {formatMoney(margin.marginAmount, margin.currency)}
+                  <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                    {formatMarginPercent(margin.marginPercent)}
+                  </span>
+                </dd>
+              </div>
+            )}
+          </dl>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Recomputed by VisaDrive when you submit, from the live catalogue and
+            your agreed rate.
+          </p>
+        </CardContent>
+      </Card>
+
+      <div className="flex items-start gap-3 rounded-xl border border-border bg-surface p-4">
+        <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <div className="text-sm">
+          <p className="font-medium">No payment now</p>
+          <p className="mt-0.5 text-muted-foreground">
+            VisaDrive will confirm the appointment date; payment opens after
+            confirmation.
+          </p>
+        </div>
+      </div>
+
+      <Card>
+        <CardContent className="p-5">
+          <div className="flex items-start gap-3">
+            <Checkbox
+              id="partner-terms"
+              checked={termsAccepted}
+              onCheckedChange={(checked) => onTermsAccepted(checked === true)}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? "partner-terms-error" : undefined}
+              className="mt-0.5"
+            />
+            <Label
+              htmlFor="partner-terms"
+              className="text-sm font-normal leading-relaxed text-muted-foreground"
+            >
+              I confirm the customer&apos;s details are correct and the customer
+              agreed to VisaDrive&apos;s{" "}
+              <Link
+                href="/terms"
+                target="_blank"
+                className="rounded-sm font-medium text-brand transition-colors hover:text-brand-deep focus-brand"
+              >
+                terms
+              </Link>{" "}
+              and{" "}
+              <Link
+                href="/refund-policy"
+                target="_blank"
+                className="rounded-sm font-medium text-brand transition-colors hover:text-brand-deep focus-brand"
+              >
+                refund policy
+              </Link>
+              .
+            </Label>
+          </div>
+          <div className="mt-2">
+            <FieldError id="partner-terms" message={error} />
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function ReviewRow({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <dt className="text-[11px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
+        {label}
+      </dt>
+      <dd className="mt-1 text-sm">{children}</dd>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                   summary                                  */
+/* -------------------------------------------------------------------------- */
+
+function QuoteSummary({
+  quote,
+  travellerCount,
+}: {
+  quote: ReturnType<typeof useQuery<typeof api.partnerPricing.myProduct>>;
+  travellerCount: number;
+}) {
+  if (quote === undefined) {
+    return (
+      <Card>
+        <CardContent className="p-5">
+          <ListSkeleton rows={1} />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!quote) {
+    return (
+      <Card>
+        <CardContent className="p-5">
+          <p className="text-sm text-muted-foreground">
+            Pick a visa service to see your price.
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const { product, destination, quote: pricing } = quote;
+
+  return (
+    <Card>
+      <CardContent className="space-y-4 p-5">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+            Your quote
+          </p>
+          <p className="mt-1.5 text-sm font-medium">{product.name}</p>
+          <p className="text-xs text-muted-foreground">
+            {destination?.name}
+            {product.isDemoContent && (
+              <>
+                {" "}
+                <DemoContentBadge />
+              </>
+            )}
+          </p>
+        </div>
+
+        <Separator />
+
+        <dl className="space-y-2.5 text-sm">
+          <div className="flex items-baseline justify-between gap-4">
+            <dt className="text-muted-foreground">Travellers</dt>
+            <dd className="tabular-nums">{travellerCount}</dd>
+          </div>
+          <div className="flex items-baseline justify-between gap-4">
+            <dt className="text-muted-foreground">Base price</dt>
+            <dd className="tabular-nums">
+              {formatMoney(pricing.basePrice, pricing.currency)}
+            </dd>
+          </div>
+          <div className="flex items-baseline justify-between gap-4">
+            <dt className="font-medium">Customer pays</dt>
+            <dd className="text-base font-semibold tabular-nums">
+              {formatMoney(pricing.partnerPrice, pricing.currency)}
+            </dd>
+          </div>
+          {pricing.marginAmount > 0 && (
+            <div className="flex items-baseline justify-between gap-4 border-t border-border pt-2.5">
+              <dt className="text-muted-foreground">Your margin</dt>
+              <dd className="font-semibold tabular-nums text-success">
+                {formatMoney(pricing.marginAmount, pricing.currency)}
+                <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                  {formatMarginPercent(pricing.marginPercent)}
+                </span>
+              </dd>
+            </div>
+          )}
+        </dl>
+
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {pricing.source === "product"
+            ? "A rate agreed specifically for this service."
+            : pricing.source === "default"
+              ? "Your account's standard markup."
+              : "VisaDrive's base price — no markup is configured for this service."}
+        </p>
+      </CardContent>
+    </Card>
+  );
+}

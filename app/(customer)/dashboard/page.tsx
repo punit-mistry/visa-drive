@@ -8,7 +8,6 @@ import {
   CreditCard,
   FileText,
   PenLine,
-  PlusCircle,
   Wallet,
 } from "lucide-react";
 
@@ -50,7 +49,7 @@ export default function DashboardPage() {
   const latestDraft = drafts?.[0];
 
   const awaitingPayment = activeApps.filter(
-    (app) => app.paymentStatus === "pending" || app.paymentStatus === "partially_paid",
+    (app) => app.paymentAvailable,
   );
 
   const firstName = user?.fullName?.split(" ")[0] ?? "there";
@@ -59,15 +58,7 @@ export default function DashboardPage() {
     <div className="space-y-8">
       <PageHeader
         title={`Welcome back, ${firstName}`}
-        description="Everything on your visa applications, in one place."
-        actions={
-          <Button asChild>
-            <Link href="/apply">
-              <PlusCircle className="size-4" aria-hidden />
-              New application
-            </Link>
-          </Button>
-        }
+        description="Everything on your visa bookings, in one place."
       />
 
       {/* A saved draft is the single highest-value thing on this page: it is
@@ -107,7 +98,7 @@ export default function DashboardPage() {
       {/* ----------------------------- at a glance ---------------------------- */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <StatCard
-          label="Active applications"
+          label="Active bookings"
           value={applications === undefined ? "—" : activeApps.length}
           hint="Submitted and in progress"
           icon={FileText}
@@ -164,7 +155,7 @@ export default function DashboardPage() {
       <div className="grid gap-6 lg:grid-cols-5">
         <Card className="lg:col-span-3">
           <CardHeader className="flex flex-row items-center justify-between">
-            <CardTitle className="text-base">Your applications</CardTitle>
+            <CardTitle className="text-base">Your bookings</CardTitle>
             <Button asChild variant="ghost" size="sm">
               <Link href="/dashboard/applications">
                 View all
@@ -178,12 +169,12 @@ export default function DashboardPage() {
             ) : recentApps.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-surface px-6 py-10 text-center">
                 <FileText className="mx-auto mb-3 size-6 text-muted-foreground" aria-hidden />
-                <p className="text-sm font-medium">No applications yet</p>
+                <p className="text-sm font-medium">No bookings yet</p>
                 <p className="mx-auto mt-1 max-w-xs text-sm text-muted-foreground">
                   Choose a visa service and we will guide you through the rest.
                 </p>
                 <Button asChild size="sm" className="mt-5">
-                  <Link href="/apply">Start your first application</Link>
+                  <Link href="/apply">Start your first booking</Link>
                 </Button>
               </div>
             ) : (

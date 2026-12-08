@@ -31,6 +31,10 @@ import { formatDate, formatDateTime, fullName, maskPassport } from "@/lib/helper
 import { formatMoney } from "@/lib/helpers/pricing";
 import { DOCUMENT_TYPE_MAP } from "@/lib/constants/documents";
 import { APPLICATION_STATUS_CONFIG } from "@/lib/constants/statuses";
+import { friendlyError } from "@/lib/helpers/error-messages";
+import { AppointmentStatusCard } from "@/components/booking/appointment-status-card";
+import { AppointmentPreferencesForm } from "@/components/booking/appointment-preferences-form";
+import { PortalCredentialsForm } from "@/components/booking/portal-credentials-form";
 
 function param(value: string | string[] | undefined): string {
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
@@ -41,6 +45,8 @@ export default function ApplicationDetailPage() {
   const detail = useQuery(api.applications.getMine, { applicationId });
   const uploader = useDocumentUpload({ applicationId });
   const cancel = useMutation(api.applications.cancelMine);
+  const setPreferences = useMutation(api.appointments.setAppointmentPreferences);
+  const [editingDates, setEditingDates] = useState(false);
   const convex = useConvex();
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
@@ -48,17 +54,26 @@ export default function ApplicationDetailPage() {
   if (detail === null) {
     return (
       <ErrorState
-        title="Application not found"
-        description="This application does not exist or you do not have access to it."
+        title="Booking not found"
+        description="This booking does not exist or you do not have access to it."
       />
     );
   }
 
-  const { application, applicants, documents, timeline, payments, documentRequests } = detail;
+  const { application, applicants, documents, timeline, payments, documentRequests, paymentAvailable } = detail;
   const config = APPLICATION_STATUS_CONFIG[application.status];
   const isDraft = application.isDraft;
   const cancellable = !isDraft && ["submitted", "documents_pending", "documents_submitted", "additional_documents_requested"].includes(application.status);
-  const requiresPayment = application.paymentMode === "pay_now" && application.paymentStatus !== "paid" && !isDraft;
+  const appointment = application.appointment;
+  // Dates stay editable until staff confirm one or money has moved.
+  const datesLocked =
+    appointment?.status === "confirmed" ||
+    application.paymentStatus === "paid" ||
+    application.paymentStatus === "partially_paid";
+  const bookingClosed = ["cancelled", "rejected", "completed"].includes(application.status);
+  const canEditDates = !isDraft && !!appointment && !datesLocked && !bookingClosed;
+  // The credentials belong to the traveller only on their own (B2C) bookings.
+  const canManageCredentials = !isDraft && !application.partnerId && !bookingClosed;
 
   async function openDocument(documentId: Id<"documents">) {
     setDownloadingId(documentId);
@@ -70,7 +85,7 @@ export default function ApplicationDetailPage() {
       }
       window.open(url, "_blank", "noopener,noreferrer");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not open the document.");
+      toast.error(friendlyError(error, "Could not open the document."));
     } finally {
       setDownloadingId(null);
     }
@@ -82,12 +97,12 @@ export default function ApplicationDetailPage() {
         title={application.visaProductName}
         description={`${application.referenceId} · ${application.destinationName}`}
         breadcrumbs={[
-          { label: "Applications", href: "/dashboard/applications" },
+          { label: "Bookings", href: "/dashboard/applications" },
           { label: application.referenceId },
         ]}
         actions={
           <>
-            {requiresPayment && (
+            {paymentAvailable && (
               <Button asChild>
                 <Link href={`/checkout/${application._id}`}>
                   <CreditCard className="size-4" aria-hidden />
@@ -100,21 +115,21 @@ export default function ApplicationDetailPage() {
                 trigger={
                   <Button variant="outline">
                     <XCircle className="size-4" aria-hidden />
-                    Cancel application
+                    Cancel booking
                   </Button>
                 }
-                title="Cancel this application?"
+                title="Cancel this booking?"
                 description="This cannot be undone. If you have already paid, contact the VisaDrive team about a refund."
-                confirmLabel="Cancel application"
+                confirmLabel="Cancel booking"
                 destructive
                 requireReason
                 reasonLabel="Why are you cancelling?"
                 onConfirm={async (reason) => {
                   try {
                     await cancel({ applicationId, reason });
-                    toast.success("Application cancelled.");
+                    toast.success("Booking cancelled.");
                   } catch (error) {
-                    toast.error(error instanceof Error ? error.message : "Could not cancel.");
+                    toast.error(friendlyError(error, "Could not cancel."));
                   }
                 }}
               />
@@ -133,8 +148,59 @@ export default function ApplicationDetailPage() {
         </span>
       </div>
 
+      {appointment && (
+        <AppointmentStatusCard
+          appointment={appointment}
+          paymentAvailable={paymentAvailable}
+          amount={{ total: application.pricing.total, currency: application.pricing.currency }}
+          payHref={`/checkout/${application._id}`}
+          paid={application.paymentStatus === "paid"}
+        />
+      )}
+
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
+          {canEditDates && (
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between gap-3">
+                <CardTitle>Appointment dates</CardTitle>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setEditingDates((open) => !open)}
+                  aria-expanded={editingDates}
+                >
+                  {editingDates ? "Close" : "Change dates"}
+                </Button>
+              </CardHeader>
+              {editingDates && (
+                <CardContent>
+                  <AppointmentPreferencesForm
+                    initial={{
+                      preferredDates: appointment.preferredDates,
+                      unavailableDates: appointment.unavailableDates,
+                      hasPreviousVisaRejection: application.hasPreviousVisaRejection,
+                      previousVisaRejectionNote: application.previousVisaRejectionNote,
+                    }}
+                    onSave={(values) => setPreferences({ applicationId, ...values })}
+                    onSaved={() => setEditingDates(false)}
+                  />
+                </CardContent>
+              )}
+            </Card>
+          )}
+
+          {canManageCredentials && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Appointment portal login</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <PortalCredentialsForm target={{ kind: "application", applicationId }} />
+              </CardContent>
+            </Card>
+          )}
+
           <Card>
             <CardHeader>
               <CardTitle>Trip details</CardTitle>
@@ -173,7 +239,7 @@ export default function ApplicationDetailPage() {
             </CardHeader>
             <CardContent>
               {applicants.length === 0 ? (
-                <EmptyState compact title="No travellers added" description="Traveller details were not saved on this application." />
+                <EmptyState compact title="No travellers added" description="Traveller details were not saved on this booking." />
               ) : (
                 <div className="space-y-3">
                   {applicants.map((applicant) => (
@@ -318,7 +384,7 @@ export default function ApplicationDetailPage() {
               <Separator />
               <Row label="Total" value={formatMoney(application.pricing.total, application.pricing.currency)} strong />
               <Row label="Payment status" value={<PaymentStatusBadge status={application.paymentStatus} />} />
-              {requiresPayment && (
+              {paymentAvailable && (
                 <Button asChild className="mt-2 w-full">
                   <Link href={`/checkout/${application._id}`}>
                     <CreditCard className="size-4" aria-hidden />
@@ -359,10 +425,10 @@ export default function ApplicationDetailPage() {
               <CardTitle>Need help?</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3 text-sm text-muted-foreground">
-              <p>Contact the VisaDrive team about this application.</p>
+              <p>Contact the VisaDrive team about this booking.</p>
               <Button asChild variant="outline" className="w-full">
                 <a
-                  href={`https://wa.me/?text=${encodeURIComponent(`Hi VisaDrive, I need help with application ${application.referenceId}.`)}`}
+                  href={`https://wa.me/?text=${encodeURIComponent(`Hi VisaDrive, I need help with booking ${application.referenceId}.`)}`}
                   target="_blank"
                   rel="noopener noreferrer"
                 >

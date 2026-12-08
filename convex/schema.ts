@@ -19,6 +19,8 @@ import { v } from "convex/values";
 
 export const userRole = v.union(
   v.literal("customer"),
+  /** B2B travel agent / agency. Authorised through the `partners` table. */
+  v.literal("partner"),
   v.literal("support_agent"),
   v.literal("visa_agent"),
   v.literal("manager"),
@@ -129,6 +131,40 @@ export const entityType = v.union(
   v.literal("destination"),
   v.literal("setting"),
   v.literal("staff"),
+  v.literal("partner"),
+  v.literal("credential"),
+  v.literal("ticket"),
+);
+
+/* ------------------------------ B2B partners ------------------------------ */
+
+export const partnerStatus = v.union(
+  v.literal("pending"),
+  v.literal("under_review"),
+  v.literal("approved"),
+  v.literal("rejected"),
+  v.literal("suspended"),
+);
+
+export const partnerBusinessType = v.union(
+  v.literal("travel_agency"),
+  v.literal("tour_operator"),
+  v.literal("corporate"),
+  v.literal("freelance_agent"),
+  v.literal("education_consultant"),
+  v.literal("other"),
+);
+
+export const partnerDocumentStatus = v.union(
+  v.literal("pending_review"),
+  v.literal("verified"),
+  v.literal("rejected"),
+);
+
+export const partnerPricingMode = v.union(
+  v.literal("markup_percent"),
+  v.literal("markup_amount"),
+  v.literal("fixed_price"),
 );
 
 // Reusable object validators -------------------------------------------------
@@ -147,6 +183,33 @@ const priceBreakdown = v.object({
   travellerCount: v.number(),
   subtotal: v.number(),
   total: v.number(),
+});
+
+/**
+ * What a partner booking cost and what the agent earned, frozen at booking
+ * time beside `pricing`.
+ *
+ * `pricing.total` on a partner booking is the **partner price** — the amount
+ * the agent's own customer pays, and therefore the amount Razorpay is asked
+ * for. `basePrice` is the catalogue total VisaDrive charges the partner, and
+ * `marginAmount` is every rupee between the two. Keeping all three means a
+ * later pricing change never rewrites what was earned on a past booking.
+ */
+const partnerMarginSnapshot = v.object({
+  currency: v.string(),
+  basePrice: v.number(),
+  partnerPrice: v.number(),
+  marginAmount: v.number(),
+  marginPercent: v.number(),
+  /** Which rule produced it, for the margin report. `base` = no rule. */
+  mode: v.union(
+    v.literal("base"),
+    v.literal("markup_percent"),
+    v.literal("markup_amount"),
+    v.literal("fixed_price"),
+  ),
+  /** The rule's configured value at the time, for the audit trail. */
+  ruleValue: v.optional(v.number()),
 });
 
 const addressValidator = v.object({
@@ -187,6 +250,12 @@ export default defineSchema({
     suspendedReason: v.optional(v.string()),
     marketingOptIn: v.optional(v.boolean()),
     whatsappOptIn: v.optional(v.boolean()),
+    /**
+     * Guided tours this person has finished or dismissed, by id. Kept on the
+     * user rather than in `localStorage` so the tour does not reintroduce
+     * itself every time they open the portal on a different device.
+     */
+    dismissedTours: v.optional(v.array(v.string())),
     createdAt: v.number(),
   })
     .index("by_clerkId", ["clerkId"])
@@ -380,6 +449,18 @@ export default defineSchema({
 
     pricing: priceBreakdown,
 
+    /* ---------------------------- B2B partners ----------------------------
+     * Absent on every direct (B2C) booking, which is what keeps the existing
+     * customer flow untouched. Present and indexed on a partner booking, so
+     * "every B2B booking has a valid partner association" is one field rather
+     * than a parallel table. The application's `userId` is still the end
+     * customer — the partner is who *placed* it, never who owns it.
+     */
+    partnerId: v.optional(v.id("partners")),
+    /** The partner's own login that created it, for their activity log. */
+    createdByPartnerUserId: v.optional(v.id("users")),
+    partnerMargin: v.optional(partnerMarginSnapshot),
+
     assignedAgentId: v.optional(v.id("users")),
     assignedAt: v.optional(v.number()),
 
@@ -401,6 +482,33 @@ export default defineSchema({
     documentsRequiredCount: v.number(),
     documentsApprovedCount: v.number(),
 
+    /**
+     * Appointment-first booking. Dates are IST-midnight epoch ms. `version`
+     * increments on every confirm / reschedule / cancel so a stale screen can
+     * be told apart from the current state.
+     */
+    appointment: v.optional(
+      v.object({
+        preferredDates: v.array(v.number()),
+        unavailableDates: v.array(v.number()),
+        status: v.union(
+          v.literal("awaiting_confirmation"),
+          v.literal("confirmed"),
+          v.literal("cancelled"),
+        ),
+        confirmedDate: v.optional(v.number()),
+        confirmedAt: v.optional(v.number()),
+        confirmedBy: v.optional(v.id("users")),
+        version: v.number(),
+        cancelledReason: v.optional(v.string()),
+        /** Internal: never shown to the customer. */
+        staffNote: v.optional(v.string()),
+        updatedAt: v.number(),
+      }),
+    ),
+    /** The `appointmentCredentials` record used for this booking. */
+    portalCredentialId: v.optional(v.id("appointmentCredentials")),
+
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -415,6 +523,10 @@ export default defineSchema({
     .index("by_createdAt", ["createdAt"])
     .index("by_status_createdAt", ["status", "createdAt"])
     .index("by_draft_createdAt", ["isDraft", "createdAt"])
+    .index("by_partnerId", ["partnerId"])
+    .index("by_partner_createdAt", ["partnerId", "createdAt"])
+    .index("by_partner_status", ["partnerId", "status"])
+    .index("by_partner_draft", ["partnerId", "isDraft"])
     .searchIndex("search_applications", {
       searchField: "customerName",
       filterFields: ["status", "paymentStatus", "destinationId"],
@@ -473,12 +585,23 @@ export default defineSchema({
     passportIssueDate: v.optional(v.number()),
     passportExpiryDate: v.optional(v.number()),
     passportIssuingCountry: v.optional(v.string()),
+    passportIssuingAuthority: v.optional(v.string()),
+    maritalStatus: v.optional(v.string()),
+    occupation: v.optional(v.string()),
     isSelf: v.boolean(),
+    /**
+     * Set only on profiles a B2B partner saved for one of their customers.
+     * `userId` is then the customer's user row, but these rows are never part
+     * of that user's own book: `travelers.listMine` skips them.
+     */
+    partnerId: v.optional(v.id("partners")),
+    partnerCustomerId: v.optional(v.id("partnerCustomers")),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_userId", ["userId"])
-    .index("by_user_isSelf", ["userId", "isSelf"]),
+    .index("by_user_isSelf", ["userId", "isSelf"])
+    .index("by_partnerCustomer", ["partnerCustomerId"]),
 
   /* ------------------------------------------------------------ documents */
   documents: defineTable({
@@ -601,6 +724,193 @@ export default defineSchema({
     .index("by_createdAt", ["createdAt"])
     .index("by_status_createdAt", ["status", "createdAt"]),
 
+  /* ------------------------------------------------------------- partners */
+  /**
+   * A B2B travel agent, agency or corporate desk.
+   *
+   * One row per business, keyed to exactly one `users` row — the person who
+   * signs in. Granting approval is what flips that user's `role` to
+   * `"partner"`; nothing else does. The counters are denormalised for the
+   * directory table, which renders a hundred rows at a time and must not do a
+   * hundred index scans to show "bookings" per row.
+   */
+  partners: defineTable({
+    /** Human-readable account number, e.g. `VDP-0042`. */
+    partnerCode: v.string(),
+    /** The login. Unique: one partner account per sign-in. */
+    userId: v.id("users"),
+
+    // Business information
+    agencyName: v.string(),
+    businessType: partnerBusinessType,
+    gstNumber: v.optional(v.string()),
+    panNumber: v.optional(v.string()),
+    website: v.optional(v.string()),
+    addressLine1: v.string(),
+    addressLine2: v.optional(v.string()),
+    city: v.string(),
+    state: v.optional(v.string()),
+    postalCode: v.optional(v.string()),
+    country: v.string(),
+
+    // Contact information
+    contactPersonName: v.string(),
+    contactEmail: v.string(),
+    contactPhone: v.string(),
+    alternatePhone: v.optional(v.string()),
+
+    // Lifecycle
+    status: partnerStatus,
+    statusReason: v.optional(v.string()),
+    reviewedBy: v.optional(v.id("users")),
+    reviewedAt: v.optional(v.number()),
+    approvedAt: v.optional(v.number()),
+    suspendedAt: v.optional(v.number()),
+
+    /**
+     * Fallback markup applied to any product without its own pricing row.
+     * Percent of the base per-traveller fee. Admin-set, never partner-set.
+     */
+    defaultMarkupPercent: v.number(),
+
+    /** Internal-only note. Never returned to the partner's own queries. */
+    internalNote: v.optional(v.string()),
+
+    // Denormalised counters, maintained by the booking mutations.
+    bookingCount: v.number(),
+    customerCount: v.number(),
+    /** Lifetime sum of `partnerMargin.partnerPrice` on submitted bookings. */
+    grossVolume: v.number(),
+    /** Lifetime sum of `partnerMargin.marginAmount`. */
+    grossMargin: v.number(),
+    lastBookingAt: v.optional(v.number()),
+
+    /** Soft deletion — a removed partner keeps its bookings and audit trail. */
+    isDeleted: v.boolean(),
+    deletedAt: v.optional(v.number()),
+
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_userId", ["userId"])
+    .index("by_partnerCode", ["partnerCode"])
+    .index("by_status", ["status"])
+    .index("by_status_createdAt", ["status", "createdAt"])
+    .index("by_contactEmail", ["contactEmail"])
+    .index("by_createdAt", ["createdAt"])
+    .searchIndex("search_partners", {
+      searchField: "agencyName",
+      filterFields: ["status", "businessType"],
+    }),
+
+  /* ---------------------------------------------------- partnerDocuments */
+  /**
+   * Business verification paperwork. Deliberately a separate table from
+   * `documents`, which is keyed to an application and carries a visa
+   * checklist's semantics; a GST certificate belongs to the business, not to
+   * any one booking. The file itself is still only reachable through an
+   * access-checked signed URL in `convex/documents.ts`.
+   */
+  partnerDocuments: defineTable({
+    partnerId: v.id("partners"),
+    /** The partner's login, so ownership is checkable without a join. */
+    userId: v.id("users"),
+    storageId: v.id("_storage"),
+
+    documentKind: v.string(), // see lib/constants/partners.ts
+    label: v.string(),
+    fileName: v.string(),
+    mimeType: v.string(),
+    size: v.number(),
+
+    status: partnerDocumentStatus,
+    reviewedBy: v.optional(v.id("users")),
+    reviewedAt: v.optional(v.number()),
+    reviewNote: v.optional(v.string()),
+
+    /** Replacements supersede rather than overwrite, as `documents` does. */
+    version: v.number(),
+    supersedesId: v.optional(v.id("partnerDocuments")),
+    isCurrent: v.boolean(),
+
+    createdAt: v.number(),
+  })
+    .index("by_partnerId", ["partnerId"])
+    .index("by_partner_current", ["partnerId", "isCurrent"])
+    .index("by_partner_kind", ["partnerId", "documentKind"])
+    .index("by_userId", ["userId"])
+    .index("by_status", ["status"]),
+
+  /* ------------------------------------------------------ partnerPricing */
+  /**
+   * One partner's price for one visa product.
+   *
+   * Absent means "trade at the partner's `defaultMarkupPercent`". The row
+   * stores the *rule*, never a resolved total: resolving it against the live
+   * catalogue happens server-side on every quote and every booking, so a
+   * catalogue fee change flows through without a backfill.
+   */
+  partnerPricing: defineTable({
+    partnerId: v.id("partners"),
+    visaProductId: v.id("visaProducts"),
+    /** Denormalised for the margin table, which lists by destination. */
+    destinationId: v.id("destinations"),
+
+    mode: partnerPricingMode,
+    /** Percent for `markup_percent`; paise per traveller otherwise. */
+    value: v.number(),
+
+    isActive: v.boolean(),
+    note: v.optional(v.string()),
+
+    setBy: v.id("users"),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_partnerId", ["partnerId"])
+    .index("by_partner_product", ["partnerId", "visaProductId"])
+    .index("by_partner_active", ["partnerId", "isActive"])
+    .index("by_visaProductId", ["visaProductId"]),
+
+  /* ---------------------------------------------------- partnerCustomers */
+  /**
+   * The relationship between a partner and one of their travellers.
+   *
+   * A join table rather than a `partnerId` column on `users`, because a person
+   * may already hold a direct VisaDrive account: stamping the partner onto
+   * their user row would claim a customer who is not the partner's to claim.
+   * This row says only "this agency booked for this person", which is the true
+   * statement and the one the isolation checks need.
+   */
+  partnerCustomers: defineTable({
+    partnerId: v.id("partners"),
+    userId: v.id("users"),
+
+    // Denormalised so the partner's customer list needs no join.
+    fullName: v.string(),
+    email: v.string(),
+    phone: v.optional(v.string()),
+    /** The partner's own label for them, e.g. "Sharma family". */
+    reference: v.optional(v.string()),
+    notes: v.optional(v.string()),
+
+    bookingCount: v.number(),
+    lastBookingAt: v.optional(v.number()),
+
+    isArchived: v.boolean(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_partnerId", ["partnerId"])
+    .index("by_partner_user", ["partnerId", "userId"])
+    .index("by_partner_email", ["partnerId", "email"])
+    .index("by_partner_created", ["partnerId", "createdAt"])
+    .index("by_userId", ["userId"])
+    .searchIndex("search_partner_customers", {
+      searchField: "fullName",
+      filterFields: ["partnerId", "isArchived"],
+    }),
+
   /* ------------------------------------------------------------ enquiries */
   enquiries: defineTable({
     referenceId: v.string(), // "ENQ-2026-0042"
@@ -619,6 +929,7 @@ export default defineSchema({
       v.literal("phone"),
       v.literal("referral"),
       v.literal("walk_in"),
+      v.literal("help_assistant"),
       v.literal("other"),
     ),
 
@@ -635,6 +946,11 @@ export default defineSchema({
     convertedApplicationId: v.optional(v.id("applications")),
     convertedAt: v.optional(v.number()),
 
+    /** Set when the enquiry was captured by the WhatsApp bot. */
+    whatsappContactId: v.optional(v.id("whatsappContacts")),
+    /** Created from demo/sample traffic; excluded from real statistics. */
+    isDemo: v.optional(v.boolean()),
+
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -646,6 +962,8 @@ export default defineSchema({
     .index("by_leadStatus_createdAt", ["leadStatus", "createdAt"])
     .index("by_followUpAt", ["followUpAt"])
     .index("by_destinationId", ["destinationId"])
+    .index("by_whatsappContactId", ["whatsappContactId"])
+    .index("by_source_createdAt", ["source", "createdAt"])
     .searchIndex("search_enquiries", {
       searchField: "fullName",
       filterFields: ["leadStatus", "assignedTo"],
@@ -656,9 +974,12 @@ export default defineSchema({
     subject: v.string(),
     userId: v.optional(v.id("users")), // absent for guest/enquiry threads
     customerName: v.string(),
+    /** Required by the schema; use "" when unknown (WhatsApp threads). */
     customerEmail: v.string(),
     applicationId: v.optional(v.id("applications")),
     enquiryId: v.optional(v.id("enquiries")),
+    /** WhatsApp bot contact this thread belongs to (no users row is created). */
+    whatsappContactId: v.optional(v.id("whatsappContacts")),
 
     status: conversationStatus,
     priority: v.union(v.literal("low"), v.literal("normal"), v.literal("high"), v.literal("urgent")),
@@ -682,7 +1003,75 @@ export default defineSchema({
     .index("by_status_lastMessage", ["status", "lastMessageAt"])
     .index("by_assignedTo", ["assignedTo"])
     .index("by_lastMessageAt", ["lastMessageAt"])
-    .index("by_enquiryId", ["enquiryId"]),
+    .index("by_enquiryId", ["enquiryId"])
+    .index("by_whatsappContactId", ["whatsappContactId"])
+    .index("by_channel_lastMessage", ["channel", "lastMessageAt"])
+    .index("by_channel_status_lastMessage", ["channel", "status", "lastMessageAt"])
+    .index("by_channel_assignedTo", ["channel", "assignedTo", "lastMessageAt"]),
+
+  /* ------------------------------------------------------ whatsappContacts */
+  /**
+   * One row per WhatsApp number that has messaged the bot. Not a user account.
+   * `linkedUserId` is informational only and NEVER grants access to data.
+   *
+   * Convex has no unique constraints: `by_waId` is unique by convention only.
+   * Ingest must look up by waId and insert inside ONE mutation so concurrent
+   * webhooks serialise and cannot create duplicates.
+   */
+  whatsappContacts: defineTable({
+    waId: v.string(), // digits only, no "+"
+    profileName: v.optional(v.string()), // WhatsApp profile name
+    displayName: v.optional(v.string()), // name captured by the bot
+    linkedUserId: v.optional(v.id("users")),
+    lastInboundAt: v.optional(v.number()),
+    optedOut: v.boolean(),
+    botState: v.string(), // current step id
+    botData: v.object({
+      destinationSlug: v.optional(v.string()),
+      destinationName: v.optional(v.string()),
+      category: v.optional(v.string()),
+      duration: v.optional(v.string()),
+      travelDate: v.optional(v.number()),
+      travellers: v.optional(v.number()),
+      fullName: v.optional(v.string()),
+      email: v.optional(v.string()),
+      // In-progress support ticket (see lib/whatsapp/engine.ts).
+      ticketCustomerType: v.optional(v.union(v.literal("b2c"), v.literal("b2b"))),
+      /** True when the sub-menu already told us the type (the question is skipped). */
+      ticketTypePreset: v.optional(v.boolean()),
+      /** "" means the customer chose to skip the booking reference. */
+      ticketBookingReference: v.optional(v.string()),
+      ticketCategory: v.optional(v.string()), // stable id from lib/constants/tickets.ts
+      ticketDescription: v.optional(v.string()),
+    }),
+    stateHistory: v.array(v.string()), // step ids, for "back"
+    humanHandoff: v.boolean(),
+    isDemo: v.boolean(),
+    language: v.string(), // default "en"
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_waId", ["waId"])
+    .index("by_lastInboundAt", ["lastInboundAt"])
+    .index("by_isDemo", ["isDemo"]),
+
+  /* ------------------------------------------------- whatsappWebhookEvents */
+  /** Idempotency ledger for Meta webhooks. Never store tokens or bodies here. */
+  whatsappWebhookEvents: defineTable({
+    dedupeKey: v.string(),
+    kind: v.union(v.literal("message"), v.literal("status")),
+    waMessageId: v.optional(v.string()),
+    status: v.optional(v.string()),
+    receivedAt: v.number(),
+    processedAt: v.optional(v.number()),
+    processingState: v.union(v.literal("pending"), v.literal("done"), v.literal("failed")),
+    attempts: v.number(),
+    /** Must not contain tokens or message bodies. */
+    lastError: v.optional(v.string()),
+  })
+    .index("by_dedupeKey", ["dedupeKey"])
+    .index("by_receivedAt", ["receivedAt"])
+    .index("by_state_receivedAt", ["processingState", "receivedAt"]),
 
   /* ------------------------------------------------------------- messages */
   messages: defineTable({
@@ -700,8 +1089,17 @@ export default defineSchema({
     isInternal: v.boolean(),
     readByCustomerAt: v.optional(v.number()),
     readByStaffAt: v.optional(v.number()),
+    /** WhatsApp fields (wamid, direction, delivery receipt, payload kind). */
+    externalId: v.optional(v.string()),
+    direction: v.optional(v.union(v.literal("inbound"), v.literal("outbound"))),
+    deliveryStatus: v.optional(
+      v.union(v.literal("sent"), v.literal("delivered"), v.literal("read"), v.literal("failed")),
+    ),
+    deliveryError: v.optional(v.string()),
+    messageType: v.optional(v.string()), // "text" | "image" | "interactive" ...
     createdAt: v.number(),
   })
+    .index("by_externalId", ["externalId"])
     .index("by_conversationId", ["conversationId"])
     .index("by_conversation_created", ["conversationId", "createdAt"])
     .index("by_conversation_internal", ["conversationId", "isInternal"])
@@ -821,6 +1219,100 @@ export default defineSchema({
     .index("by_entity", ["entityType", "entityId"])
     .index("by_action", ["action"])
     .index("by_createdAt", ["createdAt"]),
+
+  /* ------------------------------------------ appointmentCredentials */
+  /**
+   * Login for the *external* visa-appointment portal (not a VisaDrive login).
+   * Every secret is AES-256-GCM ciphertext (`v1:<iv>:<data>`), written only by
+   * an action. A B2C record is keyed by `userId`; a partner's is keyed by
+   * `partnerCustomerId`, so neither side can ever reach the other's.
+   */
+  appointmentCredentials: defineTable({
+    scope: v.union(v.literal("user"), v.literal("partnerCustomer")),
+    userId: v.optional(v.id("users")),
+    partnerId: v.optional(v.id("partners")),
+    partnerCustomerId: v.optional(v.id("partnerCustomers")),
+
+    loginIdCipher: v.string(),
+    passwordCipher: v.string(),
+    /** Exactly three, enforced in code. The question text is not secret. */
+    securityQuestions: v.array(
+      v.object({ question: v.string(), answerCipher: v.string() }),
+    ),
+    /** Masked, e.g. "ab•••@x.com". Safe to show. */
+    loginIdHint: v.string(),
+    keyVersion: v.number(),
+
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    updatedByUserId: v.id("users"),
+  })
+    .index("by_user", ["userId"])
+    .index("by_partnerCustomer", ["partnerCustomerId"]),
+
+  /* ------------------------------------------------------ supportTickets */
+  supportTickets: defineTable({
+    referenceId: v.string(), // "TKT-2026-00001"
+    customerType: v.union(v.literal("b2c"), v.literal("b2b")),
+    status: v.union(
+      v.literal("open"),
+      v.literal("in_progress"),
+      v.literal("waiting_for_customer"),
+      v.literal("resolved"),
+      v.literal("closed"),
+    ),
+    priority: v.union(
+      v.literal("low"),
+      v.literal("medium"),
+      v.literal("high"),
+      v.literal("urgent"),
+    ),
+    category: v.string(),
+    subject: v.string(),
+    description: v.string(),
+    bookingReference: v.optional(v.string()),
+    applicationId: v.optional(v.id("applications")),
+    userId: v.optional(v.id("users")),
+    partnerId: v.optional(v.id("partners")),
+    whatsappContactId: v.optional(v.id("whatsappContacts")),
+    conversationId: v.optional(v.id("conversations")),
+    identityVerified: v.boolean(),
+    assignedTo: v.optional(v.id("users")),
+    source: v.union(
+      v.literal("whatsapp"),
+      v.literal("admin"),
+      v.literal("portal"),
+    ),
+    isDemo: v.optional(v.boolean()),
+    /** Lower-cased "reference booking-reference subject", for `search_tickets`. */
+    searchText: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    resolvedAt: v.optional(v.number()),
+    closedAt: v.optional(v.number()),
+    lastActivityAt: v.number(),
+  })
+    .index("by_status_lastActivity", ["status", "lastActivityAt"])
+    .index("by_customerType_lastActivity", ["customerType", "lastActivityAt"])
+    .index("by_assignedTo", ["assignedTo"])
+    .index("by_assignedTo_lastActivity", ["assignedTo", "lastActivityAt"])
+    .searchIndex("search_tickets", {
+      searchField: "searchText",
+      filterFields: ["status", "customerType", "priority", "assignedTo"],
+    })
+    .index("by_whatsappContactId", ["whatsappContactId"])
+    .index("by_referenceId", ["referenceId"])
+    .index("by_applicationId", ["applicationId"])
+    .index("by_lastActivity", ["lastActivityAt"]),
+
+  supportTicketEvents: defineTable({
+    ticketId: v.id("supportTickets"),
+    kind: v.string(),
+    actorUserId: v.optional(v.id("users")),
+    actorName: v.string(),
+    summary: v.string(),
+    createdAt: v.number(),
+  }).index("by_ticket", ["ticketId"]),
 
   /* ------------------------------------------------- counters (internal) */
   /** Monotonic counters backing human-readable reference numbers.
