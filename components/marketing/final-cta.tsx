@@ -35,14 +35,13 @@ export function FinalCta({
   withDisclaimer?: boolean;
 }) {
   return (
-    <section className="relative isolate overflow-hidden bg-surface py-24 sm:py-28 lg:py-36">
-      <div className="container-wide relative z-10">
-        <Reveal className="max-w-3xl">
-          <p className="text-eyebrow">Ready when you are</p>
-
-          <h2 className="display-xl mt-5 text-foreground">{title}</h2>
-
-          <p className="mt-6 max-w-xl text-base leading-relaxed text-muted-foreground sm:text-lg">
+    <section className="bg-surface py-16 md:py-32">
+      <div className="container-page">
+        <Reveal className="mx-auto flex max-w-2xl flex-col items-center text-center">
+          <h2 className="text-balance text-4xl font-semibold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
+            {title}
+          </h2>
+          <p className="mt-5 text-lg leading-relaxed text-muted-foreground">
             {description}
           </p>
 
@@ -50,7 +49,7 @@ export function FinalCta({
             <Button
               asChild
               size="lg"
-              className="h-12 px-7 text-[15px] font-semibold"
+              className="h-12 rounded-full px-8 text-[15px] font-semibold"
             >
               <Link href={primaryHref}>
                 {primaryLabel}
@@ -61,7 +60,7 @@ export function FinalCta({
               asChild
               size="lg"
               variant="outline"
-              className="h-12 border-border-strong bg-background px-6 text-[15px] font-semibold text-foreground backdrop-blur-sm hover:border-border-strong hover:bg-background hover:text-foreground dark:border-border-strong dark:bg-background"
+              className="h-12 rounded-full px-8 text-[15px] font-semibold"
             >
               <Link href={secondaryHref}>{secondaryLabel}</Link>
             </Button>

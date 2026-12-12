@@ -1,9 +1,15 @@
 "use client";
 
 import * as React from "react";
-import { CalendarCheck, ChevronLeft, ChevronRight, X } from "lucide-react";
+import { CalendarCheck, ChevronDown, X } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { Calendar } from "@/components/ui/calendar";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { formatDate } from "@/lib/helpers/format";
 import {
   MAX_PREFERRED_DATES,
@@ -13,19 +19,19 @@ import {
 } from "@/lib/helpers/appointment-dates";
 
 /**
- * Multi-select appointment calendar.
+ * Inline multi-select appointment calendar (shadcn Calendar) with removable
+ * date chips and a collapsible "Dates you can't make" calendar.
  *
  * Every date in and out of this component is the epoch millisecond of an IST
- * (UTC+05:30) midnight, the same unit the Convex mutation stores. The grid is
- * built from that arithmetic directly rather than from browser-local `Date`
- * objects, so a customer travelling in another time zone picks the same
- * calendar day the server will read.
+ * (UTC+05:30) midnight, the same unit the Convex mutation stores. The calendar
+ * works in browser-local days; they are converted at the boundary so a customer
+ * travelling in another time zone picks the same calendar day the server will
+ * read.
  *
  * Reusable: it owns no persistence. Pass the two lists and an `onChange`.
  */
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 type Mode = "preferred" | "unavailable";
 
@@ -45,17 +51,15 @@ function fromYmd(y: number, m: number, d: number): number {
   return Date.UTC(y, m, d) - IST_OFFSET_MS;
 }
 
-function monthIndex(ms: number): number {
-  const { y, m } = toYmd(ms);
-  return y * 12 + m;
+/** A browser-local Date on the same calendar day as an IST midnight. */
+function toLocalDay(ms: number): Date {
+  const { y, m, d } = toYmd(ms);
+  return new Date(y, m, d);
 }
 
-function monthLabel(index: number): string {
-  return new Intl.DateTimeFormat("en-IN", {
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(new Date(Date.UTC(Math.floor(index / 12), index % 12, 1)));
+/** The IST midnight of a browser-local calendar day. */
+function fromLocalDay(date: Date): number {
+  return fromYmd(date.getFullYear(), date.getMonth(), date.getDate());
 }
 
 export interface AppointmentDatePickerChange {
@@ -84,23 +88,13 @@ export function AppointmentDatePicker({
   now,
   className,
 }: AppointmentDatePickerProps) {
-  const reactId = React.useId();
   const [clock] = React.useState(() => now ?? Date.now());
   const earliest = earliestAppointmentDate(clock);
   const latest = latestAppointmentDate(clock);
-  const firstMonth = monthIndex(earliest);
-  const lastMonth = monthIndex(latest);
-
-  const [mode, setMode] = React.useState<Mode>("preferred");
   const [hint, setHint] = React.useState<string | null>(null);
-  const [focusDate, setFocusDate] = React.useState<number>(
-    () => preferredDates[0] ?? earliest,
+  const [showUnavailable, setShowUnavailable] = React.useState(
+    () => unavailableDates.length > 0,
   );
-  const [view, setView] = React.useState<number>(() =>
-    monthIndex(preferredDates[0] ?? earliest),
-  );
-  const gridRef = React.useRef<HTMLDivElement>(null);
-  const shouldFocusRef = React.useRef(false);
 
   const preferredSet = React.useMemo(() => new Set(preferredDates), [preferredDates]);
   const unavailableSet = React.useMemo(
@@ -114,71 +108,40 @@ export function AppointmentDatePicker({
     [earliest, latest, confirmedDate],
   );
 
-  // Cells for the visible month, padded to whole weeks.
-  const cells = React.useMemo(() => {
-    const y = Math.floor(view / 12);
-    const m = view % 12;
-    const lead = new Date(Date.UTC(y, m, 1)).getUTCDay();
-    const total = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
-    const out: (number | null)[] = Array.from({ length: lead }, () => null);
-    for (let d = 1; d <= total; d++) out.push(fromYmd(y, m, d));
-    while (out.length % 7 !== 0) out.push(null);
-    return out;
-  }, [view]);
+  const startMonth = React.useMemo(() => {
+    const { y, m } = toYmd(earliest);
+    return new Date(y, m, 1);
+  }, [earliest]);
+  const endMonth = React.useMemo(() => {
+    const { y, m } = toYmd(latest);
+    return new Date(y, m, 1);
+  }, [latest]);
+  const defaultMonth = React.useMemo(() => {
+    const { y, m } = toYmd(preferredDates[0] ?? earliest);
+    return new Date(y, m, 1);
+    // Only the month the calendar opens on; later picks must not move it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  // Move DOM focus only after a keyboard move, never on first render.
-  React.useEffect(() => {
-    if (!shouldFocusRef.current) return;
-    shouldFocusRef.current = false;
-    gridRef.current
-      ?.querySelector<HTMLButtonElement>(`[data-date="${focusDate}"]`)
-      ?.focus();
-  }, [focusDate, view]);
-
-  function toggle(date: number) {
-    if (disabled || !isSelectable(date)) return;
-    setFocusDate(date);
-
-    const nextPreferred = new Set(preferredSet);
-    const nextUnavailable = new Set(unavailableSet);
-    const label = formatDate(date, "medium");
-
-    if (mode === "preferred") {
-      if (nextPreferred.has(date)) {
-        nextPreferred.delete(date);
-        setHint(null);
-      } else {
-        if (nextPreferred.size >= MAX_PREFERRED_DATES) {
-          setHint(`You can choose up to ${MAX_PREFERRED_DATES} preferred dates.`);
-          return;
-        }
-        if (nextUnavailable.delete(date)) {
-          setHint(`${label} moved from unavailable to preferred.`);
-        } else {
-          setHint(null);
-        }
-        nextPreferred.add(date);
-      }
-    } else if (nextUnavailable.has(date)) {
-      nextUnavailable.delete(date);
-      setHint(null);
-    } else {
-      if (nextUnavailable.size >= MAX_UNAVAILABLE_DATES) {
-        setHint(`You can mark up to ${MAX_UNAVAILABLE_DATES} dates as unavailable.`);
-        return;
-      }
-      if (nextPreferred.delete(date)) {
-        setHint(`${label} moved from preferred to unavailable.`);
-      } else {
-        setHint(null);
-      }
-      nextUnavailable.add(date);
+  function handleSelect(list: Mode, days: Date[] | undefined) {
+    if (disabled) return;
+    const next = (days ?? []).map(fromLocalDay).filter(isSelectable);
+    const max = list === "preferred" ? MAX_PREFERRED_DATES : MAX_UNAVAILABLE_DATES;
+    if (next.length > max) {
+      setHint(
+        list === "preferred"
+          ? `You can choose up to ${MAX_PREFERRED_DATES} preferred dates.`
+          : `You can mark up to ${MAX_UNAVAILABLE_DATES} dates as unavailable.`,
+      );
+      return;
     }
-
-    onChange({
-      preferredDates: [...nextPreferred].sort((a, b) => a - b),
-      unavailableDates: [...nextUnavailable].sort((a, b) => a - b),
-    });
+    setHint(null);
+    const sorted = [...new Set(next)].sort((a, b) => a - b);
+    onChange(
+      list === "preferred"
+        ? { preferredDates: sorted, unavailableDates }
+        : { preferredDates, unavailableDates: sorted },
+    );
   }
 
   function remove(list: Mode, date: number) {
@@ -196,246 +159,31 @@ export function AppointmentDatePicker({
     });
   }
 
-  function moveFocus(target: number) {
-    // Keep the focused day inside the bookable window.
-    const clamped = Math.min(Math.max(target, earliest), latest);
-    shouldFocusRef.current = true;
-    setFocusDate(clamped);
-    setView(monthIndex(clamped));
-  }
-
-  function onKeyDown(event: React.KeyboardEvent, date: number) {
-    const { y, m, d } = toYmd(date);
-    switch (event.key) {
-      case "ArrowLeft":
-        event.preventDefault();
-        moveFocus(fromYmd(y, m, d - 1));
-        break;
-      case "ArrowRight":
-        event.preventDefault();
-        moveFocus(fromYmd(y, m, d + 1));
-        break;
-      case "ArrowUp":
-        event.preventDefault();
-        moveFocus(fromYmd(y, m, d - 7));
-        break;
-      case "ArrowDown":
-        event.preventDefault();
-        moveFocus(fromYmd(y, m, d + 7));
-        break;
-      case "PageUp":
-        event.preventDefault();
-        moveFocus(fromYmd(y, m - 1, d));
-        break;
-      case "PageDown":
-        event.preventDefault();
-        moveFocus(fromYmd(y, m + 1, d));
-        break;
-      case "Home":
-        event.preventDefault();
-        moveFocus(fromYmd(y, m, 1));
-        break;
-      case "End":
-        event.preventDefault();
-        moveFocus(fromYmd(y, m + 1, 0));
-        break;
-      default:
-    }
-  }
-
-  function changeMonth(delta: number) {
-    const next = Math.min(Math.max(view + delta, firstMonth), lastMonth);
-    setView(next);
-    // Keep one tabbable day inside the month on screen.
-    const { d } = toYmd(focusDate);
-    const y = Math.floor(next / 12);
-    const m = next % 12;
-    const daysInMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
-    const candidate = fromYmd(y, m, Math.min(d, daysInMonth));
-    setFocusDate(Math.min(Math.max(candidate, earliest), latest));
-  }
-
-  const focusInView = monthIndex(focusDate) === view;
-  // The roving tab stop: the focused day, or the first selectable day in view.
-  const tabStop = focusInView
-    ? focusDate
-    : (cells.find((c): c is number => c !== null && isSelectable(c)) ?? null);
-
-  const modeOptions: { value: Mode; label: string; count: string }[] = [
-    {
-      value: "preferred",
-      label: "Preferred",
-      count: `${preferredDates.length}/${MAX_PREFERRED_DATES}`,
-    },
-    {
-      value: "unavailable",
-      label: "Unavailable",
-      count: `${unavailableDates.length}/${MAX_UNAVAILABLE_DATES}`,
-    },
-  ];
+  const calendarProps = {
+    startMonth,
+    endMonth,
+    defaultMonth,
+    className: "mx-auto [--cell-size:--spacing(10)] sm:[--cell-size:--spacing(11)]",
+  };
 
   return (
     <div className={cn("space-y-4", className)}>
-      <div
-        role="radiogroup"
-        aria-label="What are you marking?"
-        className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-surface p-1"
-      >
-        {modeOptions.map((option) => {
-          const active = mode === option.value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              disabled={disabled}
-              onClick={() => {
-                setMode(option.value);
-                setHint(null);
-              }}
-              className={cn(
-                "focus-brand flex flex-col items-center rounded-lg px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 sm:flex-row sm:justify-center sm:gap-2",
-                active
-                  ? option.value === "preferred"
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "bg-card text-foreground shadow-sm ring-1 ring-border"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <span>{option.label}</span>
-              <span className="text-xs font-normal tabular-nums opacity-80">
-                {option.count}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      <p className="text-xs leading-relaxed text-muted-foreground">
-        {mode === "preferred"
-          ? "Tap the days you would like your appointment on. Add as many as suit you, the more the better."
-          : "Tap the days you cannot do. We will avoid them when we confirm."}
-      </p>
-
-      <div className="rounded-2xl border border-border bg-card p-3 sm:p-4">
-        <div className="mb-3 flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => changeMonth(-1)}
-            disabled={view <= firstMonth}
-            aria-label="Previous month"
-            className="focus-brand flex size-9 items-center justify-center rounded-lg border border-border text-muted-foreground transition-colors hover:bg-surface hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <ChevronLeft className="size-4" aria-hidden />
-          </button>
-          <p
-            id={`${reactId}-month`}
-            aria-live="polite"
-            className="text-sm font-semibold tracking-tight"
-          >
-            {monthLabel(view)}
-          </p>
-          <button
-            type="button"
-            onClick={() => changeMonth(1)}
-            disabled={view >= lastMonth}
-            aria-label="Next month"
-            className="focus-brand flex size-9 items-center justify-center rounded-lg border border-border text-muted-foreground transition-colors hover:bg-surface hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <ChevronRight className="size-4" aria-hidden />
-          </button>
-        </div>
-
-        <div
-          ref={gridRef}
-          role="grid"
-          aria-labelledby={`${reactId}-month`}
-          className="grid grid-cols-7 gap-1"
-        >
-          {WEEKDAYS.map((day) => (
-            <div
-              key={day}
-              role="columnheader"
-              className="pb-1 text-center text-[11px] font-medium text-muted-foreground"
-            >
-              {day}
-            </div>
-          ))}
-
-          {cells.map((date, index) => {
-            if (date === null) return <div key={`blank-${index}`} role="gridcell" />;
-
-            const isConfirmed = date === confirmedDate;
-            const isPreferred = preferredSet.has(date);
-            const isUnavailable = unavailableSet.has(date);
-            const selectable = isSelectable(date) && !disabled;
-            const stateLabel = isConfirmed
-              ? "confirmed appointment"
-              : isPreferred
-                ? "preferred"
-                : isUnavailable
-                  ? "unavailable"
-                  : !isSelectable(date)
-                    ? "not available to book"
-                    : "";
-
-            return (
-              <div key={date} role="gridcell" className="flex justify-center">
-                <button
-                  type="button"
-                  data-date={date}
-                  tabIndex={date === tabStop ? 0 : -1}
-                  disabled={!selectable && !isConfirmed && !isPreferred && !isUnavailable}
-                  aria-disabled={!selectable || undefined}
-                  aria-pressed={isPreferred || isUnavailable ? true : undefined}
-                  aria-label={`${formatDate(date, "long")}${stateLabel ? `, ${stateLabel}` : ""}`}
-                  onClick={() => toggle(date)}
-                  onKeyDown={(event) => onKeyDown(event, date)}
-                  onFocus={() => setFocusDate(date)}
-                  className={cn(
-                    "focus-brand relative flex aspect-square w-full max-w-11 items-center justify-center rounded-lg text-sm tabular-nums transition-colors",
-                    isConfirmed &&
-                      "bg-navy font-semibold text-white ring-2 ring-navy/30 ring-offset-1 ring-offset-card",
-                    !isConfirmed &&
-                      isPreferred &&
-                      "bg-primary font-semibold text-primary-foreground",
-                    !isConfirmed &&
-                      !isPreferred &&
-                      isUnavailable &&
-                      "border border-border bg-muted text-muted-foreground line-through decoration-muted-foreground/60",
-                    !isConfirmed &&
-                      !isPreferred &&
-                      !isUnavailable &&
-                      (selectable
-                        ? "text-foreground hover:bg-surface"
-                        : "text-muted-foreground/50"),
-                    !selectable && "cursor-not-allowed",
-                  )}
-                >
-                  {toYmd(date).d}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-
-        <ul className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border pt-3 text-[11px] text-muted-foreground">
-          <li className="flex items-center gap-1.5">
-            <span className="size-3 rounded bg-primary" aria-hidden />
-            Preferred
-          </li>
-          <li className="flex items-center gap-1.5">
-            <span className="size-3 rounded border border-border bg-muted" aria-hidden />
-            Unavailable
-          </li>
-          {confirmedDate != null && (
-            <li className="flex items-center gap-1.5">
-              <span className="size-3 rounded bg-navy" aria-hidden />
-              Confirmed
-            </li>
-          )}
-        </ul>
+      <div className="rounded-2xl border border-border bg-card p-2 sm:p-4">
+        <Calendar
+          {...calendarProps}
+          mode="multiple"
+          showOutsideDays={false}
+          selected={preferredDates.map(toLocalDay)}
+          onSelect={(days) => handleSelect("preferred", days)}
+          disabled={(day) => {
+            const ms = fromLocalDay(day);
+            return disabled || !isSelectable(ms) || unavailableSet.has(ms);
+          }}
+          aria-label="Preferred appointment dates"
+        />
+        <p className="border-t border-border px-2 pt-3 text-xs text-muted-foreground">
+          Tap the days that suit you. The more you pick, the sooner we can book.
+        </p>
       </div>
 
       <p
@@ -453,26 +201,55 @@ export function AppointmentDatePicker({
         </p>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <DateChips
-          title="Preferred dates"
-          count={`${preferredDates.length} of ${MAX_PREFERRED_DATES}`}
-          empty="No preferred dates yet. Choose at least one."
-          dates={preferredDates}
-          tone="preferred"
-          disabled={disabled}
-          onRemove={(date) => remove("preferred", date)}
-        />
-        <DateChips
-          title="Unavailable dates"
-          count={`${unavailableDates.length} of ${MAX_UNAVAILABLE_DATES}`}
-          empty="None. Optional."
-          dates={unavailableDates}
-          tone="unavailable"
-          disabled={disabled}
-          onRemove={(date) => remove("unavailable", date)}
-        />
-      </div>
+      <DateChips
+        title="Preferred dates"
+        count={`${preferredDates.length} of ${MAX_PREFERRED_DATES}`}
+        empty="No dates yet. Choose at least one."
+        dates={preferredDates}
+        tone="preferred"
+        disabled={disabled}
+        onRemove={(date) => remove("preferred", date)}
+      />
+
+      <Collapsible open={showUnavailable} onOpenChange={setShowUnavailable}>
+        <CollapsibleTrigger className="focus-brand group flex w-full items-center justify-between rounded-lg py-1 text-sm text-muted-foreground transition-colors hover:text-foreground">
+          <span>
+            Dates you can&apos;t make
+            {unavailableDates.length > 0 && (
+              <span className="ml-1.5 tabular-nums">({unavailableDates.length})</span>
+            )}
+          </span>
+          <ChevronDown
+            className="size-4 transition-transform group-data-[state=open]:rotate-180"
+            aria-hidden
+          />
+        </CollapsibleTrigger>
+        <CollapsibleContent className="mt-3 space-y-3">
+          <div className="rounded-2xl border border-border bg-surface p-2 sm:p-4">
+            <Calendar
+              {...calendarProps}
+              mode="multiple"
+              showOutsideDays={false}
+              selected={unavailableDates.map(toLocalDay)}
+              onSelect={(days) => handleSelect("unavailable", days)}
+              disabled={(day) => {
+                const ms = fromLocalDay(day);
+                return disabled || !isSelectable(ms) || preferredSet.has(ms);
+              }}
+              aria-label="Dates you cannot make"
+            />
+          </div>
+          <DateChips
+            title="Unavailable dates"
+            count={`${unavailableDates.length} of ${MAX_UNAVAILABLE_DATES}`}
+            empty="None. Optional."
+            dates={unavailableDates}
+            tone="unavailable"
+            disabled={disabled}
+            onRemove={(date) => remove("unavailable", date)}
+          />
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   );
 }
@@ -520,7 +297,7 @@ function DateChips({
                 disabled={disabled}
                 onClick={() => onRemove(date)}
                 aria-label={`Remove ${formatDate(date, "long")} from ${title.toLowerCase()}`}
-                className="focus-brand flex size-5 items-center justify-center rounded-full transition-colors hover:bg-foreground/10 disabled:cursor-not-allowed disabled:opacity-40"
+                className="focus-brand flex size-6 items-center justify-center rounded-full transition-colors hover:bg-foreground/10 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <X className="size-3" aria-hidden />
               </button>

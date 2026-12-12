@@ -15,12 +15,15 @@ import {
   Plus,
   Search,
   Trash2,
+  UserPlus,
 } from "lucide-react";
 import { toast } from "sonner";
 
 import { api } from "@/convex/_generated/api";
 import type { Doc, Id } from "@/convex/_generated/dataModel";
 import { AppointmentPreferencesForm } from "@/components/booking/appointment-preferences-form";
+import { Stepper } from "@/components/booking/stepper";
+import { ActionBar } from "@/components/booking/action-bar";
 import { PortalCredentialsForm } from "@/components/booking/portal-credentials-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -38,7 +41,6 @@ import { useValidation, type FieldErrors } from "@/hooks/use-validation";
 import { formatDate } from "@/lib/helpers/format";
 import { formatMoney } from "@/lib/helpers/pricing";
 import { formatMarginPercent } from "@/lib/helpers/partner-pricing";
-import { cn } from "@/lib/utils";
 import {
   friendlyError,
   incompleteApplicationSummary,
@@ -72,10 +74,10 @@ const STEP_DATES = 2;
 const STEP_REVIEW = 3;
 
 const STEPS = [
-  { id: STEP_CREDENTIALS, label: "Appointment portal login" },
-  { id: STEP_DATES, label: "Appointment dates" },
-  { id: STEP_REVIEW, label: "Payment after appointment" },
-] as const;
+  { id: STEP_CREDENTIALS, label: "Login" },
+  { id: STEP_DATES, label: "Dates" },
+  { id: STEP_REVIEW, label: "Review" },
+];
 
 type DraftPayload =
   | {
@@ -104,7 +106,11 @@ function NewBookingWizard() {
   const productParam = params.get("product");
   const customerParam = params.get("customer");
 
-  const [step, setStep] = useState(STEP_CREDENTIALS);
+  // null means "follow the data": the first incomplete step once the draft and
+  // login status have loaded — so a resumed draft, or a customer whose portal login is
+  // already saved, never lands on a screen that has nothing left to ask.
+  const [step, setStep] = useState<number | null>(null);
+  const [editingLogin, setEditingLogin] = useState(false);
   const [visaProductId, setVisaProductId] = useState<Id<"visaProducts"> | null>(
     productParam ? (productParam as Id<"visaProducts">) : null,
   );
@@ -157,6 +163,19 @@ function NewBookingWizard() {
     effectiveProductId ? { visaProductId: effectiveProductId, travellerCount } : "skip",
   );
 
+  const loginSaved = credentials?.exists === true;
+  const datesChosen = (draftApplication?.appointment?.preferredDates.length ?? 0) > 0;
+  const autoStep =
+    applicationId && draft !== undefined && credentials !== undefined
+      ? !loginSaved
+        ? STEP_CREDENTIALS
+        : !datesChosen
+          ? STEP_DATES
+          : STEP_REVIEW
+      : undefined;
+  const currentStep = step ?? autoStep ?? STEP_CREDENTIALS;
+  const stepReady = step !== null || autoStep !== undefined;
+
   // The refused-submit checklist, minus whatever has been fixed since.
   const preferredCount = draftApplication?.appointment?.preferredDates.length ?? 0;
   const liveIncomplete = useMemo(() => {
@@ -175,13 +194,13 @@ function NewBookingWizard() {
   // for a reason the user cannot see.
   const validateStep = useCallback((): FieldErrors => {
     const errors: FieldErrors = {};
-    if (step === STEP_REVIEW && !termsAccepted) {
+    if (currentStep === STEP_REVIEW && !termsAccepted) {
       errors["partner-terms"] =
         "Confirm the customer's details are correct and the customer agreed to the terms.";
     }
     return errors;
-  }, [step, termsAccepted]);
-  const { errors, check } = useValidation(validateStep, step);
+  }, [currentStep, termsAccepted]);
+  const { errors, check } = useValidation(validateStep, currentStep);
 
   async function startBooking() {
     if (applicationId || !visaProductId || !partnerCustomerId) return;
@@ -194,7 +213,7 @@ function NewBookingWizard() {
       });
       setApplicationId(result.applicationId);
       setPartnerCustomerId(result.partnerCustomerId);
-      setStep(STEP_CREDENTIALS);
+      setStep(null);
       toast.success(
         result.reused
           ? `Resuming ${result.referenceId}.`
@@ -225,7 +244,7 @@ function NewBookingWizard() {
       setManualCount(null);
       setIncomplete(null);
       setTermsAccepted(false);
-      setStep(STEP_CREDENTIALS);
+      setStep(null);
       router.replace(
         customerParam
           ? `/partner/bookings/new?customer=${customerParam}`
@@ -237,11 +256,12 @@ function NewBookingWizard() {
   }
 
   function goNext() {
-    if (step === STEP_CREDENTIALS && !credentials?.exists) {
+    if (currentStep === STEP_CREDENTIALS && !credentials?.exists) {
       toast.error("Save the customer's appointment portal login to continue.");
       return;
     }
-    setStep((current) => Math.min(current + 1, STEPS.length));
+    setEditingLogin(false);
+    setStep(Math.min(currentStep + 1, STEPS.length));
   }
 
   async function handleSubmit() {
@@ -252,7 +272,7 @@ function NewBookingWizard() {
     setIncomplete(null);
     try {
       const result = await submit({ applicationId, acceptTerms: true });
-      toast.success(`Booking ${result.referenceId} submitted.`, {
+      toast.success(`Appointment booking ${result.referenceId} submitted.`, {
         description: "VisaDrive will confirm the appointment date; payment opens after that.",
       });
       router.push(`/partner/bookings/${result.applicationId}`);
@@ -277,8 +297,8 @@ function NewBookingWizard() {
           { label: "Bookings", href: "/partner/bookings" },
           { label: "New booking" },
         ]}
-        title="New booking"
-        description="Book a visa appointment for one of your customers."
+        title="Book an appointment"
+        description="Pick the customer and visa, then the dates you want."
       />
 
       <BookingContextBar
@@ -297,7 +317,15 @@ function NewBookingWizard() {
 
       {applicationId ? (
         <>
-          <Stepper current={step} onJump={setStep} />
+          <div className="rounded-2xl border border-border bg-card px-5 py-4">
+            <Stepper
+              steps={STEPS}
+              current={currentStep}
+              completed={(id) => [loginSaved, datesChosen, false][id - 1] ?? false}
+              canSelect={() => true}
+              onSelect={setStep}
+            />
+          </div>
 
           {liveIncomplete && (
             <IncompleteChecklist
@@ -315,46 +343,51 @@ function NewBookingWizard() {
 
           <div className="grid gap-6 lg:grid-cols-3">
             <div className="space-y-6 lg:col-span-2">
-              {step === STEP_CREDENTIALS && (
-                <Card>
-                  <CardContent className="space-y-5 p-5">
+              {currentStep === STEP_CREDENTIALS && stepReady && (
+                <Card className="rounded-3xl shadow-none">
+                  <CardContent className="space-y-6 p-6 sm:p-8">
                     <div>
-                      <h2 className="text-base font-semibold tracking-tight">
+                      <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">
                         Appointment portal login
                       </h2>
                       <p className="mt-1 text-sm text-muted-foreground">
-                        VisaDrive books the appointment on the official site with
-                        the customer&apos;s login: their ID, password and three
-                        security questions. If it is already saved for this
-                        customer you can continue; update it if it changed.
+                        We book on the official site using the customer&apos;s login.
                       </p>
                     </div>
-                    <PortalCredentialsForm
-                      target={{ kind: "application", applicationId }}
-                    />
-                    {credentials !== undefined && !credentials.exists && (
-                      <p className="text-xs text-muted-foreground">
-                        Save the login to continue. We cannot book an appointment
-                        without it.
-                      </p>
+                    {loginSaved && !editingLogin ? (
+                      <SavedLoginLine
+                        hint={credentials?.loginIdHint ?? null}
+                        onEdit={() => setEditingLogin(true)}
+                      />
+                    ) : (
+                      <PortalCredentialsForm
+                        target={{ kind: "application", applicationId }}
+                      />
                     )}
                   </CardContent>
                 </Card>
               )}
 
-              {step === STEP_DATES && (
-                <Card>
-                  <CardContent className="space-y-5 p-5">
+              {currentStep === STEP_DATES && (
+                <Card className="rounded-3xl shadow-none">
+                  <CardContent className="space-y-6 p-6 sm:p-8">
                     <div>
-                      <h2 className="text-base font-semibold tracking-tight">
-                        Appointment dates
+                      <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+                        Pick appointment dates
                       </h2>
                       <p className="mt-1 text-sm text-muted-foreground">
-                        Pick the days the customer would like an appointment, and
-                        any days they cannot do. A preferred date is not a
-                        confirmed appointment: the VisaDrive team confirms one.
+                        Choose the days that suit the customer. We confirm one.
                       </p>
                     </div>
+                    {loginSaved && (
+                      <SavedLoginLine
+                        hint={credentials?.loginIdHint ?? null}
+                        onEdit={() => {
+                          setEditingLogin(true);
+                          setStep(STEP_CREDENTIALS);
+                        }}
+                      />
+                    )}
                     <AppointmentPreferencesForm
                       initial={{
                         preferredDates: draftApplication?.appointment?.preferredDates ?? [],
@@ -363,6 +396,7 @@ function NewBookingWizard() {
                         previousVisaRejectionNote: draftApplication?.previousVisaRejectionNote,
                       }}
                       saveLabel="Save and continue"
+                      pinnedActions
                       onSave={(values) => setPreferences({ applicationId, ...values })}
                       onSaved={() => {
                         setDatesDirty(false);
@@ -370,7 +404,13 @@ function NewBookingWizard() {
                       }}
                       onDirtyChange={setDatesDirty}
                       secondaryAction={
-                        <Button variant="ghost" onClick={() => setStep(STEP_CREDENTIALS)}>
+                        <Button
+                          variant="ghost"
+                          onClick={() => {
+                            setEditingLogin(false);
+                            setStep(STEP_CREDENTIALS);
+                          }}
+                        >
                           <ArrowLeft className="size-4" aria-hidden />
                           Back
                         </Button>
@@ -385,7 +425,7 @@ function NewBookingWizard() {
                 </Card>
               )}
 
-              {step === STEP_REVIEW && (
+              {currentStep === STEP_REVIEW && (
                 <ReviewStep
                   draft={draft}
                   credentials={credentials}
@@ -395,33 +435,35 @@ function NewBookingWizard() {
                 />
               )}
 
-              {step !== STEP_DATES && (
-                <div className="flex items-center justify-between gap-3">
+              {stepReady && currentStep !== STEP_DATES && (
+                <ActionBar className="sm:border-t-0 sm:pt-0">
                   <Button
                     variant="outline"
-                    onClick={() => setStep((current) => Math.max(STEP_CREDENTIALS, current - 1))}
-                    disabled={step === STEP_CREDENTIALS || submitting}
+                    className="rounded-full"
+                    onClick={() => setStep(Math.max(STEP_CREDENTIALS, currentStep - 1))}
+                    disabled={currentStep === STEP_CREDENTIALS || submitting}
                   >
                     <ArrowLeft className="size-4" aria-hidden />
                     Back
                   </Button>
 
-                  {step < STEP_REVIEW ? (
+                  {currentStep < STEP_REVIEW ? (
                     <Button
+                      className="rounded-full"
                       onClick={goNext}
-                      disabled={step === STEP_CREDENTIALS && !credentials?.exists}
+                      disabled={currentStep === STEP_CREDENTIALS && !credentials?.exists}
                     >
                       Continue
                       <ArrowRight className="size-4" aria-hidden />
                     </Button>
                   ) : (
-                    <Button onClick={handleSubmit} disabled={submitting}>
+                    <Button className="rounded-full" onClick={handleSubmit} disabled={submitting}>
                       {submitting && <Loader2 className="size-4 animate-spin" aria-hidden />}
-                      {submitting ? "Submitting…" : "Submit booking"}
+                      {submitting ? "Booking…" : "Book appointment"}
                       {!submitting && <Check className="size-4" aria-hidden />}
                     </Button>
                   )}
-                </div>
+                </ActionBar>
               )}
             </div>
 
@@ -436,7 +478,7 @@ function NewBookingWizard() {
             <EmptyState
               icon={FileText}
               title="Choose who and what to book"
-              description="Pick a customer and a visa service above, then start the booking."
+              description="Pick a customer and a visa service above, then continue."
             />
           </div>
           <div className="lg:sticky lg:top-24 lg:self-start">
@@ -483,6 +525,7 @@ function BookingContextBar({
   onDiscard: () => void;
 }) {
   const [search, setSearch] = useState("");
+  const [serviceSearch, setServiceSearch] = useState("");
   const debouncedSearch = useDebounce(search);
   const locked = !!applicationId;
 
@@ -503,6 +546,15 @@ function BookingContextBar({
     api.partnerPricing.myCatalogue,
     locked ? "skip" : {},
   );
+
+  const serviceRows = useMemo(() => {
+    const needle = serviceSearch.trim().toLowerCase();
+    const rows = catalogue?.rows ?? [];
+    if (!needle) return rows;
+    return rows.filter((r) =>
+      `${r.destinationName} ${r.productName}`.toLowerCase().includes(needle),
+    );
+  }, [catalogue, serviceSearch]);
 
   const customerName = locked
     ? (draftApplication?.customerName ?? "…")
@@ -552,14 +604,10 @@ function BookingContextBar({
                 Customer
               </Label>
               {partnerCustomerId ? (
-                <div className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate rounded-md border border-input px-3 py-2 text-sm">
-                    {chosenCustomer?.customer.fullName ?? "…"}
-                  </span>
-                  <Button variant="outline" size="sm" onClick={() => onCustomer(null)}>
-                    Change
-                  </Button>
-                </div>
+                <SelectedChip
+                  label={chosenCustomer?.customer.fullName ?? "…"}
+                  onChange={() => onCustomer(null)}
+                />
               ) : (
                 <div className="space-y-2">
                   <div className="relative">
@@ -597,12 +645,7 @@ function BookingContextBar({
                       </option>
                     ))}
                   </select>
-                  <Link
-                    href="/partner/customers"
-                    className="inline-block text-xs font-medium text-brand hover:text-brand-deep focus-brand"
-                  >
-                    Add customer
-                  </Link>
+                  <QuickAddCustomer onCreated={onCustomer} />
                 </div>
               )}
             </div>
@@ -611,26 +654,51 @@ function BookingContextBar({
               <Label htmlFor="booking-service" className="text-xs">
                 Visa service
               </Label>
-              <select
-                id="booking-service"
-                value={visaProductId ?? ""}
-                onChange={(e) =>
-                  onProduct(
-                    e.target.value ? (e.target.value as Id<"visaProducts">) : null,
-                  )
-                }
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-brand"
-              >
-                <option value="">
-                  {catalogue === undefined ? "Loading services…" : "Select a service"}
-                </option>
-                {(catalogue?.rows ?? []).map((row) => (
-                  <option key={row.visaProductId} value={row.visaProductId}>
-                    {row.destinationName} · {row.productName} ·{" "}
-                    {formatMoney(row.partnerPrice, row.currency)}
-                  </option>
-                ))}
-              </select>
+              {visaProductId ? (
+                <SelectedChip
+                  label={serviceName ?? "…"}
+                  onChange={() => onProduct(null)}
+                />
+              ) : (
+                <div className="space-y-2">
+                  <div className="relative">
+                    <Search
+                      className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                      aria-hidden
+                    />
+                    <Input
+                      value={serviceSearch}
+                      onChange={(e) => setServiceSearch(e.target.value)}
+                      placeholder="Search visa services"
+                      className="pl-9"
+                      aria-label="Search visa services"
+                    />
+                  </div>
+                  <select
+                    id="booking-service"
+                    value=""
+                    onChange={(e) =>
+                      e.target.value &&
+                      onProduct(e.target.value as Id<"visaProducts">)
+                    }
+                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-brand"
+                  >
+                    <option value="">
+                      {catalogue === undefined
+                        ? "Loading services…"
+                        : serviceRows.length === 0
+                          ? "No services found"
+                          : "Select a service"}
+                    </option>
+                    {serviceRows.map((row) => (
+                      <option key={row.visaProductId} value={row.visaProductId}>
+                        {row.destinationName} · {row.productName} ·{" "}
+                        {formatMoney(row.partnerPrice, row.currency)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -666,7 +734,7 @@ function BookingContextBar({
 
             <Button onClick={onStart} disabled={!canStart || creating}>
               {creating && <Loader2 className="size-4 animate-spin" aria-hidden />}
-              Start booking
+              Continue
               {!creating && <ArrowRight className="size-4" aria-hidden />}
             </Button>
           </div>
@@ -676,57 +744,116 @@ function BookingContextBar({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/*                                   stepper                                  */
-/* -------------------------------------------------------------------------- */
-
-function Stepper({
-  current,
-  onJump,
+function SelectedChip({
+  label,
+  onChange,
 }: {
-  current: number;
-  onJump: (id: number) => void;
+  label: string;
+  onChange: () => void;
 }) {
   return (
-    <ol className="scrollbar-thin flex gap-2 overflow-x-auto pb-1">
-      {STEPS.map((step) => {
-        const done = step.id < current;
-        const active = step.id === current;
+    <div className="flex items-center gap-2">
+      <span className="min-w-0 flex-1 truncate rounded-md border border-input bg-surface px-3 py-2 text-sm font-medium">
+        {label}
+      </span>
+      <Button type="button" variant="ghost" size="sm" onClick={onChange}>
+        Change
+      </Button>
+    </div>
+  );
+}
 
-        return (
-          <li key={step.id} className="shrink-0">
-            <button
-              type="button"
-              onClick={() => onJump(step.id)}
-              aria-current={active ? "step" : undefined}
-              className={cn(
-                "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors focus-brand",
-                active
-                  ? "border-brand/25 bg-brand-tint text-brand-deep"
-                  : done
-                    ? "border-border bg-background text-foreground"
-                    : "border-border bg-background text-muted-foreground",
-              )}
-            >
-              <span
-                className={cn(
-                  "flex size-5 items-center justify-center rounded-full text-[11px] tabular-nums",
-                  active
-                    ? "bg-brand text-brand-foreground"
-                    : done
-                      ? "bg-success text-white"
-                      : "bg-muted text-muted-foreground",
-                )}
-                aria-hidden
-              >
-                {done ? <Check className="size-3" /> : step.id}
-              </span>
-              {step.label}
-            </button>
-          </li>
-        );
-      })}
-    </ol>
+/** Add a customer without leaving the booking: name + email, nothing else. */
+function QuickAddCustomer({
+  onCreated,
+}: {
+  onCreated: (id: Id<"partnerCustomers">) => void;
+}) {
+  const upsert = useMutation(api.partnerBookings.upsertCustomer);
+  const [open, setOpen] = useState(false);
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function save() {
+    setSaving(true);
+    try {
+      const result = await upsert({ fullName, email });
+      toast.success("Customer added.");
+      onCreated(result.partnerCustomerId);
+    } catch (error) {
+      toast.error(friendlyError(error, "Could not add the customer."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <Button
+        type="button"
+        variant="link"
+        size="sm"
+        className="h-auto p-0 text-xs"
+        onClick={() => setOpen(true)}
+      >
+        <UserPlus className="size-3.5" aria-hidden />
+        Add new customer
+      </Button>
+    );
+  }
+
+  return (
+    <div className="space-y-2 rounded-lg border border-border bg-surface p-3">
+      <Input
+        value={fullName}
+        onChange={(e) => setFullName(e.target.value)}
+        placeholder="Customer full name"
+        aria-label="New customer full name"
+      />
+      <Input
+        type="email"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+        placeholder="Customer email"
+        aria-label="New customer email"
+      />
+      <div className="flex gap-2">
+        <Button
+          type="button"
+          size="sm"
+          onClick={save}
+          disabled={saving || fullName.trim().length < 2 || !email.includes("@")}
+        >
+          {saving && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+          Add customer
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function SavedLoginLine({
+  hint,
+  onEdit,
+}: {
+  hint: string | null;
+  onEdit: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm">
+      <span className="flex items-center gap-2">
+        <Check className="size-4 text-success" aria-hidden />
+        <span className="font-medium">Portal login saved</span>
+        {hint && <span className="font-mono text-muted-foreground">{hint}</span>}
+      </span>
+      <Button type="button" variant="ghost" size="sm" onClick={onEdit}>
+        Edit
+      </Button>
+    </div>
   );
 }
 
@@ -754,14 +881,14 @@ function ReviewStep({
 
   return (
     <div className="space-y-4">
-      <Card>
-        <CardContent className="space-y-5 p-5">
+      <Card className="rounded-3xl shadow-none">
+        <CardContent className="space-y-6 p-6 sm:p-8">
           <div>
-            <h2 className="text-base font-semibold tracking-tight">
-              Review and submit
+            <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+              Review and book
             </h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              Check everything before this goes to the VisaDrive team.
+              Check the details, then send them to VisaDrive.
             </p>
           </div>
 

@@ -61,6 +61,8 @@ export interface PublishedDestination {
   startingPrice: number | null;
   /** True when any published product here is still unverified seed content. */
   hasDemoContent?: boolean;
+  /** Admin-controlled "popular" flag (catalogue editor); drives the home chips. */
+  isPopular?: boolean;
   /** Shortest advertised processing time, or null when none is configured. */
   fastestProcessingDays?: number | null;
 }

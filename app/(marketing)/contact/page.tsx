@@ -16,59 +16,34 @@ export const metadata: Metadata = {
   alternates: { canonical: "/contact" },
 };
 
-const HERO_IMAGE =
-  "https://images.unsplash.com/photo-1525625293386-3f8f99389edd?auto=format&fit=crop&w=2400&q=72";
-
 export default function ContactPage() {
   return (
     <>
       <PageHero
         eyebrow="Contact"
-        title={
-          <>
-            Talk to
-            <br />
-            an expert.
-          </>
-        }
-        description="Tell us about your trip. We will tell you what is involved, what we can do and what we cannot — before you commit to anything."
-        image={HERO_IMAGE}
-        marks={[SITE.address.locality + " · " + SITE.address.city]}
+        title="Talk to an expert."
+        description="Tell us about your trip. We will say what is involved and what we can do."
       />
 
-      <section className="bg-paper py-20 sm:py-24 lg:py-32">
-        <div className="container-wide grid gap-14 lg:grid-cols-12 lg:gap-16">
-          <div className="lg:col-span-7 xl:col-span-8">
-            <Reveal>
-              <p className="text-eyebrow">Send an enquiry</p>
-              <h2 className="display-lg mt-4 text-ink-black">
-                Write to us
-              </h2>
-              <p className="mt-4 max-w-xl text-base leading-relaxed text-muted-foreground">
-                Send an enquiry and we will come back to you with a reference
-                number.
-              </p>
-            </Reveal>
-
-            <div className="mt-10">
-              {/* The form reads prefill values out of the URL, so it is dynamic
-                  and gets its own boundary. */}
-              <Suspense fallback={<FormSkeleton />}>
-                <EnquiryForm />
-              </Suspense>
-            </div>
+      <section className="bg-surface py-20 md:py-28">
+        <div className="container-page grid gap-10 lg:grid-cols-12 lg:gap-14">
+          <div className="lg:col-span-7">
+            {/* The form reads prefill values out of the URL, so it is dynamic
+                and gets its own boundary. */}
+            <Suspense fallback={<FormSkeleton />}>
+              <EnquiryForm />
+            </Suspense>
           </div>
 
-          <aside className="lg:col-span-5 lg:pt-3 xl:col-span-4">
-            <Reveal delay={0.08}>
-              <p className="text-eyebrow">Reach us directly</p>
-              <h2 className="display-md mt-4 text-ink-black">
+          <aside className="lg:col-span-5">
+            <Reveal>
+              <h2 className="text-2xl font-semibold tracking-tight text-foreground">
                 Prefer to talk?
               </h2>
-              <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+              <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
                 If it is urgent, calling or messaging is faster than the form.
               </p>
-              <ContactDetails className="mt-8" layout="rows" />
+              <ContactDetails className="mt-6" layout="rows" />
 
               <LegalNotes
                 className="mt-10"
@@ -96,7 +71,7 @@ export default function ContactPage() {
 
 function FormSkeleton() {
   return (
-    <div className="rounded-2xl border border-border bg-card p-6 sm:p-8">
+    <div className="rounded-3xl border border-border bg-card p-6 sm:p-10">
       <div className="grid gap-5 sm:grid-cols-2">
         {Array.from({ length: 6 }).map((_, i) => (
           <div key={i} className="space-y-2">

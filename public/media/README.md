@@ -1,14 +1,4 @@
-# Ambient video
-
-## What is here
-
-`tokyo-night.mp4` — Shibuya Crossing at night. 20s, 1920x1080, 30fps, silent,
-~2.8MB. It plays behind the closing section on the homepage.
-`tokyo-night.jpg` — a frame from that clip, used as its poster and as the
-still whenever the video does not play.
-
-Source: Pexels (commercial use permitted). Encoded from a 2560x1440 60fps
-master with the command below.
+# Media
 
 ## Hero stills
 
@@ -24,11 +14,6 @@ above them is what carries the page.
 
 Neither carries a logo or a recognizable face: the destinations frame is
 backlit and shot from behind, so the people in it read as silhouettes.
-
-Any clip added here is played through `components/marketing/ambient-video.tsx`,
-which declines to load it under reduced motion, on Data Saver, or on a slow
-connection, and falls back to the still on any decode error. There is no
-broken state, so a section is safe to ship with or without its video.
 
 ## Adding another clip
 

@@ -42,7 +42,7 @@ export default function PartnerDashboardPage() {
         title={summary ? summary.partner.agencyName : "Dashboard"}
         description="Your bookings, your customers and the margin you have earned."
         actions={
-          <Button asChild>
+          <Button asChild size="lg">
             <Link href="/partner/bookings/new">
               <PlusCircle className="size-4" aria-hidden />
               New booking
@@ -325,7 +325,7 @@ export default function PartnerDashboardPage() {
                     title="No bookings yet"
                     description="Create your first visa application on behalf of a customer and it will appear here."
                     action={
-                      <Button asChild>
+                      <Button asChild size="lg">
                         <Link href="/partner/bookings/new">
                           <PlusCircle className="size-4" aria-hidden />
                           New booking

@@ -241,7 +241,7 @@ export function HelpAssistant({ surface }: { surface: "customer" | "staff" }) {
         aria-expanded={open}
         aria-label={open ? "Close help" : "Open help"}
         className={cn(
-          "fixed bottom-5 right-5 z-40 flex size-12 items-center justify-center rounded-full bg-brand-strong text-brand-foreground elev-lg transition-transform focus-brand hover:scale-105 active:scale-95 print:hidden",
+          "float-lift fixed bottom-5 right-5 z-40 flex size-12 items-center justify-center rounded-full bg-brand-strong text-brand-foreground elev-lg transition-transform focus-brand hover:scale-105 active:scale-95 print:hidden",
           open && "scale-95",
         )}
       >
@@ -257,7 +257,7 @@ export function HelpAssistant({ surface }: { surface: "customer" | "staff" }) {
         <div
           role="dialog"
           aria-label="Help"
-          className="animate-fade-up fixed inset-x-3 bottom-20 z-40 flex max-h-[min(34rem,calc(100dvh-7rem))] flex-col overflow-hidden rounded-2xl border border-border bg-card elev-xl sm:inset-x-auto sm:right-5 sm:w-96 print:hidden"
+          className="animate-fade-up float-lift fixed inset-x-3 bottom-20 z-40 flex max-h-[min(34rem,calc(100dvh-7rem))] flex-col overflow-hidden rounded-2xl border border-border bg-card elev-xl sm:inset-x-auto sm:right-5 sm:w-96 print:hidden"
         >
           <header className="flex items-start justify-between gap-3 border-b border-border px-4 py-3.5">
             <div className="min-w-0">

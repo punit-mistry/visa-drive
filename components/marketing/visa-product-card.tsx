@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowUpRight, TriangleAlert } from "lucide-react";
+import { ChevronRight, TriangleAlert } from "lucide-react";
 
 import {
   categoryLabel,
@@ -13,6 +13,7 @@ import {
   type CatalogueProduct,
 } from "@/components/marketing/catalogue";
 import { DemoContentBadge } from "@/components/shared/status-badge";
+import { Button } from "@/components/ui/button";
 import { useNow } from "@/hooks/use-current-date";
 import { formatMoney } from "@/lib/helpers/pricing";
 import { cn } from "@/lib/utils";
@@ -67,20 +68,20 @@ export function VisaProductCard({
   return (
     <article
       className={cn(
-        "group relative flex h-full flex-col rounded-2xl border border-border bg-card p-6 transition-all duration-500 ease-out lg:p-7",
-        "hover:-translate-y-0.5 hover:border-foreground/25 hover:elev-lg",
+        "group relative flex h-full flex-col rounded-3xl border border-border bg-card p-6 transition-colors duration-300 lg:p-8",
+        "hover:border-foreground/25 hover:elev-sm",
         // Hover must never be the only cue: keyboard focus lights the whole
         // card, not just the link text inside it.
-        "has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-ring has-[a:focus-visible]:ring-offset-2 has-[a:focus-visible]:ring-offset-paper",
+        "has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-ring has-[a:focus-visible]:ring-offset-2 has-[a:focus-visible]:ring-offset-background",
         className,
       )}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <p className="text-eyebrow flex items-center gap-2.5">
+        <p className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
           {categoryLabel(product.category)}
           {product.visaType && (
             <>
-              <span aria-hidden className="size-1 rounded-full bg-brand" />
+              <span aria-hidden>·</span>
               {product.visaType}
             </>
           )}
@@ -92,7 +93,7 @@ export function VisaProductCard({
         )}
       </div>
 
-      <h3 className="display-md mt-5 line-clamp-3 text-balance text-foreground">
+      <h3 className="mt-4 line-clamp-3 text-balance text-2xl font-semibold tracking-tight text-foreground">
         <Link
           href={`/destinations/${product.destinationSlug}/${product.slug}`}
           className="outline-none after:absolute after:inset-0 after:content-['']"
@@ -129,13 +130,13 @@ export function VisaProductCard({
         </p>
       )}
 
-      <div className="mt-auto flex items-end justify-between gap-4 pt-6">
+      <div className="mt-auto flex flex-col gap-5 pt-6">
         <div className="min-w-0">
           {price !== null ? (
             <>
-              <p className="text-eyebrow">From</p>
-              <p className="mt-1.5 flex flex-wrap items-baseline gap-x-2.5">
-                <span className="numeral text-3xl leading-none text-foreground">
+              <p className="text-sm text-muted-foreground">From</p>
+              <p className="mt-1 flex flex-wrap items-baseline gap-x-2.5">
+                <span className="text-3xl font-semibold leading-none tracking-tight text-foreground">
                   {formatMoney(price, product.currency, "en-IN", {
                     hideDecimals: true,
                   })}
@@ -162,12 +163,18 @@ export function VisaProductCard({
           )}
         </div>
 
-        <span
-          aria-hidden
-          className="flex size-11 shrink-0 items-center justify-center rounded-full border border-border text-foreground transition-all duration-500 group-hover:border-brand group-hover:bg-brand group-hover:text-brand-foreground"
-        >
-          <ArrowUpRight className="size-4 transition-transform duration-500 group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
-        </span>
+        <div className="relative z-10 flex flex-wrap items-center gap-x-5 gap-y-3">
+          <Button asChild className="rounded-full px-6">
+            <Link href={`/apply?product=${product._id}`}>Book appointment</Link>
+          </Button>
+          <Link
+            href={`/destinations/${product.destinationSlug}/${product.slug}`}
+            className="inline-flex items-center gap-0.5 rounded-sm text-sm font-medium text-brand focus-brand hover:underline"
+          >
+            Details
+            <ChevronRight className="size-4" aria-hidden />
+          </Link>
+        </div>
       </div>
     </article>
   );

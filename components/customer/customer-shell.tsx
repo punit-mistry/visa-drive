@@ -1,16 +1,17 @@
 "use client";
 
+import { useEffect } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Show, UserButton } from "@clerk/nextjs";
 import {
   Bell,
-  Building2,
   CreditCard,
   FileText,
   LayoutDashboard,
   PlusCircle,
   ShieldCheck,
+  Loader2,
   User,
 } from "lucide-react";
 
@@ -42,8 +43,22 @@ const NAV_ITEMS = [
  */
 export function CustomerShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { user, isLoading, isStaff, isPartner, isSuspended, profileIssue } =
     useCurrentUser();
+
+  // Partners only ever see the partner portal. A booking started from a public
+  // product page (/apply?product=<id>) carries on in the partner booking flow.
+  // UX only - the server enforces access regardless.
+  useEffect(() => {
+    if (isLoading || !isPartner) return;
+    const product = new URLSearchParams(window.location.search).get("product");
+    router.replace(
+      pathname.startsWith("/apply") && product
+        ? `/partner/bookings/new?product=${encodeURIComponent(product)}`
+        : "/partner/dashboard",
+    );
+  }, [isLoading, isPartner, pathname, router]);
 
   const isActive = (href: string) => {
     if (href === "/dashboard") return pathname === href;
@@ -71,7 +86,16 @@ export function CustomerShell({ children }: { children: React.ReactNode }) {
       </Show>
 
       <Show when="signed-in">
-        {isLoading || !user ? (
+        {!isLoading && user && isPartner ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-muted-foreground"
+          >
+            <Loader2 className="size-6 animate-spin text-primary" aria-hidden />
+            <p className="text-sm">Opening your partner portal…</p>
+          </div>
+        ) : isLoading || !user ? (
           profileIssue === "deleted" ? (
             <AccountBlockedState reason="deleted" />
           ) : (
@@ -96,15 +120,6 @@ export function CustomerShell({ children }: { children: React.ReactNode }) {
                         <ShieldCheck className="size-4" aria-hidden />
                         <span className="hidden sm:inline">Admin CRM</span>
                         <span className="sm:hidden">Admin</span>
-                      </Link>
-                    </Button>
-                  )}
-                  {isPartner && (
-                    <Button asChild size="sm" variant="outline">
-                      <Link href="/partner/dashboard">
-                        <Building2 className="size-4" aria-hidden />
-                        <span className="hidden sm:inline">Partner portal</span>
-                        <span className="sm:hidden">Partner</span>
                       </Link>
                     </Button>
                   )}

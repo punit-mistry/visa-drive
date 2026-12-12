@@ -21,6 +21,9 @@ import { useClerkSession } from "@/hooks/use-clerk-session";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useSiteSettings } from "@/hooks/use-site-settings";
 import { MARKETING_NAV } from "@/lib/constants/site";
+
+/** About lives in the footer; four links keep the bar from crowding. */
+const HEADER_NAV = MARKETING_NAV.filter((item) => item.href !== "/about");
 import { phoneDigits } from "@/lib/helpers/format";
 import { cn } from "@/lib/utils";
 
@@ -62,18 +65,12 @@ export function SiteHeader() {
     open: boolean;
   } | null>(null);
 
-  /** The homepage opens on a full-bleed clip, so the bar overlaps it. */
-  const overHero = pathname === "/";
-
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 24);
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
-
-  /** True only while the bar is actually floating on the clip. */
-  const onDark = overHero && !scrolled;
 
   const reduceMotion = useReducedMotion();
 
@@ -125,9 +122,7 @@ export function SiteHeader() {
           // changing the header's own height, so a sticky bar never pushes the
           // page around when the scroll threshold is crossed.
           "inset-x-0 top-0 z-50 flex h-20 items-center",
-          // Keyed to the route, not to `onDark`: switching position part-way
-          // down the page would make the bar jump at the scroll threshold.
-          overHero ? "fixed" : "sticky",
+          "sticky",
         )}
       >
         <a
@@ -160,32 +155,26 @@ export function SiteHeader() {
             "relative mx-auto flex w-full items-center justify-between gap-4 border",
             "transition-[background-color,border-color,box-shadow] duration-500 ease-out motion-reduce:transition-none",
             scrolled && "elev-lg",
-            onDark
-              ? "border-transparent bg-transparent"
-              : scrolled
-                ? "border-border bg-background/85 backdrop-blur-xl"
-                : "border-transparent bg-background/95 backdrop-blur-sm",
+            scrolled
+              ? "border-border bg-background/85 backdrop-blur-xl"
+              : "border-transparent bg-background/95 backdrop-blur-sm",
           )}
         >
           <div className="flex items-center gap-10">
-            <Logo size="md" onDark={onDark} />
+            <Logo size="md" />
 
             <nav aria-label="Main" className="hidden lg:block">
               <ul className="flex items-center gap-1">
-                {MARKETING_NAV.map((item) => (
+                {HEADER_NAV.map((item) => (
                   <li key={item.href}>
                     <Link
                       href={item.href}
                       aria-current={isActive(item.href) ? "page" : undefined}
                       className={cn(
                         "rounded-md px-3 py-2 text-[13px] font-medium tracking-wide transition-colors focus-brand",
-                        onDark
-                          ? isActive(item.href)
-                            ? "text-white"
-                            : "text-white/60 hover:text-white"
-                          : isActive(item.href)
-                            ? "text-foreground"
-                            : "text-muted-foreground hover:text-foreground",
+                        isActive(item.href)
+                          ? "text-foreground"
+                          : "text-muted-foreground hover:text-foreground",
                       )}
                     >
                       {item.label}
@@ -199,12 +188,7 @@ export function SiteHeader() {
           <div className="flex items-center gap-2">
             <a
               href={`tel:+${phoneDigits(settings.phone)}`}
-              className={cn(
-                "hidden items-center gap-2 rounded-md px-3 py-2 text-[13px] font-medium transition-colors focus-brand xl:inline-flex",
-                onDark
-                  ? "text-white/60 hover:text-white"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
+              className="hidden items-center gap-2 rounded-md px-3 py-2 text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-brand xl:inline-flex"
             >
               <Phone className="size-4" aria-hidden />
               {settings.phoneDisplay}
@@ -216,23 +200,15 @@ export function SiteHeader() {
                   asChild
                   size="sm"
                   variant="outline"
-                  className={cn(
-                    "hidden sm:inline-flex",
-                    onDark &&
-                      "border-white/30 bg-white/5 text-white hover:border-white/50 hover:bg-white/10 hover:text-white dark:border-white/30 dark:bg-white/5",
-                  )}
+                  className="hidden sm:inline-flex"
                 >
-                  <Link href="/dashboard">My dashboard</Link>
+                  <Link href="/go">My dashboard</Link>
                 </Button>
                 <Button
                   asChild
                   size="sm"
                   variant="outline"
-                  className={cn(
-                    "hidden sm:inline-flex",
-                    onDark &&
-                      "border-white/30 bg-white/5 text-white hover:border-white/50 hover:bg-white/10 hover:text-white dark:border-white/30 dark:bg-white/5",
-                  )}
+                  className="hidden sm:inline-flex"
                 >
                   <Link href="/sign-out">Sign out</Link>
                 </Button>
@@ -241,12 +217,9 @@ export function SiteHeader() {
                   size="icon"
                   variant="ghost"
                   aria-label="Your account"
-                  className={cn(
-                    onDark &&
-                      "text-white/80 hover:bg-white/10 hover:text-white dark:hover:bg-white/10",
-                  )}
+                  className="size-11 sm:size-9"
                 >
-                  <Link href="/dashboard/profile">
+                  <Link href="/go">
                     <UserRound className="size-5" aria-hidden />
                   </Link>
                 </Button>
@@ -257,16 +230,15 @@ export function SiteHeader() {
                   asChild
                   variant="ghost"
                   size="sm"
-                  className={cn(
-                    "hidden sm:inline-flex",
-                    onDark &&
-                      "text-white/70 hover:bg-white/10 hover:text-white dark:hover:bg-white/10",
-                  )}
+                  className="hidden sm:inline-flex"
                 >
                   <Link href="/sign-in">Sign in</Link>
                 </Button>
-                <Button asChild size="sm" className="font-semibold">
-                  <Link href="/destinations">Start your journey</Link>
+                <Button asChild size="sm" className="h-10 px-3 font-semibold sm:h-9 sm:px-3">
+                  <Link href="/destinations">
+                    <span className="sm:hidden">Get started</span>
+                    <span className="hidden sm:inline">Start your journey</span>
+                  </Link>
                 </Button>
               </>
             )}
@@ -279,11 +251,7 @@ export function SiteHeader() {
                 <Button
                   variant="ghost"
                   size="icon"
-                  className={cn(
-                    "lg:hidden",
-                    onDark &&
-                      "text-white hover:bg-white/10 hover:text-white dark:hover:bg-white/10",
-                  )}
+                  className="size-11 sm:size-9 lg:hidden"
                   aria-label="Open menu"
                 >
                   <Menu className="size-5" aria-hidden />
@@ -309,7 +277,7 @@ export function SiteHeader() {
                   className="flex-1 overflow-y-auto px-4 py-2"
                 >
                   <ul className="flex flex-col">
-                    {MARKETING_NAV.map((item) => (
+                    {HEADER_NAV.map((item) => (
                       <li key={item.href}>
                         <SheetClose asChild>
                           <Link
@@ -318,7 +286,7 @@ export function SiteHeader() {
                               isActive(item.href) ? "page" : undefined
                             }
                             className={cn(
-                              "flex items-center justify-between rounded-lg px-3 py-3 text-base font-medium transition-colors focus-brand",
+                              "flex items-center justify-between rounded-lg px-3 py-3.5 text-base font-medium transition-colors focus-brand",
                               isActive(item.href)
                                 ? "bg-surface text-foreground"
                                 : "text-muted-foreground hover:bg-surface hover:text-foreground",
@@ -332,12 +300,12 @@ export function SiteHeader() {
                   </ul>
                 </nav>
 
-                <div className="space-y-3 border-t border-border p-4">
+                <div className="space-y-3 border-t border-border p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
                   {signedIn ? (
                     <>
                       <SheetClose asChild>
                         <Button asChild className="w-full">
-                          <Link href="/dashboard">My dashboard</Link>
+                          <Link href="/go">My dashboard</Link>
                         </Button>
                       </SheetClose>
                       <SheetClose asChild>
@@ -363,7 +331,7 @@ export function SiteHeader() {
 
                   <a
                     href={`tel:+${phoneDigits(settings.phone)}`}
-                    className="flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-brand"
+                    className="flex min-h-11 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-brand"
                   >
                     <Phone className="size-4" aria-hidden />
                     {settings.phoneDisplay}

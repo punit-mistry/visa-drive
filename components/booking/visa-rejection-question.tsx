@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { Label } from "@/components/ui/label";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { RadioCards } from "@/components/booking/radio-cards";
 import { Textarea } from "@/components/ui/textarea";
 import { MIN_REJECTION_NOTE_LENGTH } from "@/lib/helpers/appointment-dates";
 import { cn } from "@/lib/utils";
@@ -62,7 +62,7 @@ export function VisaRejectionQuestion({
         </span>
       </legend>
 
-      <RadioGroup
+      <RadioCards
         value={value.hasRejection === null ? "" : value.hasRejection ? "yes" : "no"}
         onValueChange={(next) =>
           onChange({
@@ -70,34 +70,20 @@ export function VisaRejectionQuestion({
             note: next === "yes" ? value.note : "",
           })
         }
-        className="grid grid-cols-2 gap-2 sm:max-w-xs"
+        options={[
+          { value: "no", title: "No", description: "Never refused a visa." },
+          { value: "yes", title: "Yes", description: "Refused at least once." },
+        ]}
+        aria-label="Have you ever been refused a visa?"
         aria-invalid={answerError ? true : undefined}
         aria-describedby={answerError ? `${id}-answer-error` : undefined}
-      >
-        {[
-          { v: "no", label: "No" },
-          { v: "yes", label: "Yes" },
-        ].map((option) => (
-          <Label
-            key={option.v}
-            htmlFor={`${id}-${option.v}`}
-            className="focus-within:ring-ring/50 flex cursor-pointer items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-sm font-medium has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-brand-tint focus-within:ring-2"
-          >
-            <RadioGroupItem id={`${id}-${option.v}`} value={option.v} />
-            {option.label}
-          </Label>
-        ))}
-      </RadioGroup>
+      />
 
       {answerError && (
         <p id={`${id}-answer-error`} role="alert" className="text-xs text-destructive">
           {answerError}
         </p>
       )}
-
-      <p className="text-xs leading-relaxed text-muted-foreground">
-        Declaring a refusal now avoids delays later. It does not stop you booking.
-      </p>
 
       {value.hasRejection === true && (
         <div className="animate-fade-up space-y-1.5">

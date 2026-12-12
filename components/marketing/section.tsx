@@ -40,7 +40,7 @@ export function Section({
       className={cn(
         TONE_CLASS[tone],
         size === "sm" && "py-14 sm:py-16",
-        size === "md" && "py-16 sm:py-20 lg:py-24",
+        size === "md" && "py-14 sm:py-20 lg:py-24",
         size === "lg" && "py-20 sm:py-24 lg:py-32",
         className,
       )}

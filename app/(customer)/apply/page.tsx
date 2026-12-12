@@ -50,8 +50,8 @@ const HOW_IT_WORKS = [
   },
   {
     icon: FileText,
-    title: "Add your dates and details",
-    body: "Share your appointment portal login, preferred dates, traveller details and documents. Saved as you go.",
+    title: "Add your dates and travellers",
+    body: "Share your preferred appointment dates and traveller details. Your portal login and documents come after you submit. Saved as you go.",
   },
   {
     icon: CheckCircle2,

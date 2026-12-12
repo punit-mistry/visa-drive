@@ -14,6 +14,7 @@ const isCustomerRoute = createRouteMatcher([
   "/dashboard(.*)",
   "/apply(.*)",
   "/checkout(.*)",
+  "/go(.*)",
 ]);
 
 const isAdminRoute = createRouteMatcher(["/admin(.*)"]);
@@ -114,6 +115,7 @@ export const config = {
     "/dashboard/:path*",
     "/apply/:path*",
     "/checkout/:path*",
+    "/go/:path*",
     "/partner/:path*",
     "/admin/:path*",
     "/sign-in/:path*",

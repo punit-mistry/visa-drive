@@ -29,16 +29,9 @@ export function SiteFooter() {
 
   return (
     <footer className="bg-ink-black text-paper">
-      <div className="container-wide py-16 sm:py-20">
-        {/* A masthead line, the way a magazine signs off. */}
-        <p className="display-lg max-w-3xl text-paper">
-          Your next destination,
-          <br />
-          <span className="text-brand">handled properly.</span>
-        </p>
-
-        <div className="mt-14 grid gap-10 border-t border-white/12 pt-12 lg:grid-cols-12 lg:gap-8">
-          <div className="lg:col-span-4">
+      <div className="container-page py-14 sm:py-16">
+        <div className="grid gap-10 lg:grid-cols-12 lg:gap-8">
+          <div className="lg:col-span-5">
             <Logo size="lg" onDark />
             <p className="mt-4 max-w-sm text-sm leading-relaxed text-white/55">
               {settings.description}
@@ -70,7 +63,7 @@ export function SiteFooter() {
             </ul>
           </div>
 
-          <div className="grid gap-10 sm:grid-cols-3 lg:col-span-8 lg:gap-8">
+          <div className="grid grid-cols-2 gap-10 sm:grid-cols-3 lg:col-span-7 lg:pl-8">
             <FooterColumn title="Services" links={[...FOOTER_NAV.services]} />
 
             <nav aria-labelledby="footer-destinations">
@@ -82,7 +75,7 @@ export function SiteFooter() {
               </h2>
               <ul className="mt-4 space-y-3 text-sm">
                 {destinations === undefined ? (
-                  Array.from({ length: 5 }).map((_, i) => (
+                  Array.from({ length: 4 }).map((_, i) => (
                     <li key={i}>
                       <Skeleton className="h-4 w-28" />
                     </li>
@@ -93,7 +86,7 @@ export function SiteFooter() {
                   </li>
                 ) : (
                   <>
-                    {destinations.map((destination) => (
+                    {destinations.slice(0, 4).map((destination) => (
                       <li key={destination._id}>
                         <FooterLink
                           href={`/destinations/${destination.slug}`}
@@ -109,14 +102,14 @@ export function SiteFooter() {
               </ul>
             </nav>
 
-            <div className="space-y-10">
+            <div className="space-y-8">
               <FooterColumn title="Company" links={[...FOOTER_NAV.company]} />
               <FooterColumn title="Legal" links={[...FOOTER_NAV.legal]} />
             </div>
           </div>
         </div>
 
-        <div className="mt-14 space-y-3 border-t border-white/12 pt-8">
+        <div className="mt-12 space-y-2 border-t border-white/12 pt-6">
           <p className="max-w-3xl text-xs leading-relaxed text-white/55">
             {LEGAL.notAffiliated}
           </p>
@@ -125,7 +118,7 @@ export function SiteFooter() {
           </p>
         </div>
 
-        <div className="mt-8 flex flex-col gap-3 text-xs text-white/55 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mt-6 flex flex-col gap-2 border-t border-white/12 pt-6 text-xs text-white/55 sm:flex-row sm:items-center sm:justify-between">
           <p>
             © {year ? `${year} ` : ""}
             {settings.companyName}. All rights reserved.
@@ -165,7 +158,7 @@ function FooterLink({ href, label }: { href: string; label: string }) {
   return (
     <Link
       href={href}
-      className="rounded-sm text-white/65 transition-colors hover:text-white focus-brand"
+      className="inline-block rounded-sm py-1 text-white/65 transition-colors hover:text-white focus-brand"
     >
       {label}
     </Link>

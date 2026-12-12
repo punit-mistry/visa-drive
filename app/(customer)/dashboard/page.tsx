@@ -74,7 +74,7 @@ export default function DashboardPage() {
                 <p className="text-sm font-semibold">Pick up where you left off</p>
                 <p className="mt-0.5 truncate text-sm text-muted-foreground">
                   {latestDraft.visaProductName} · {latestDraft.destinationName} ·
-                  step {Math.min(latestDraft.currentStep ?? 1, 4)} of 4
+                  step {Math.min(latestDraft.currentStep ?? 1, 3)} of 3
                 </p>
               </div>
             </div>
