@@ -16,6 +16,7 @@ import {
   dayStamp,
   dedupeKeys,
 } from "../lib/constants/notifications";
+import { collectMissingMandatoryDocuments } from "./documents";
 import { isValidReference, normaliseReference } from "./lib/references";
 import {
   computeApplicationsOverTime,
@@ -670,10 +671,18 @@ export const remindStuckDocumentUploads = internalMutation({
       const key = dedupeKeys.documentsReminder(app._id as string, stamp);
       if (await existingNotification(ctx, key)) continue;
 
-      const outstanding = Math.max(
-        0,
-        app.documentsRequiredCount - app.documentsApprovedCount,
-      );
+      // `collectMissingMandatoryDocuments` is the same rule the upload path
+      // uses: an upload awaiting review counts, a rejected file or an empty
+      // slot is outstanding.
+      const applicants = await ctx.db
+        .query("applicants")
+        .withIndex("by_application_order", (q) =>
+          q.eq("applicationId", app._id),
+        )
+        .collect();
+      const outstanding = (
+        await collectMissingMandatoryDocuments(ctx, app, applicants)
+      ).length;
       const idleDays = Math.max(1, Math.floor((now - app.updatedAt) / DAY_MS));
 
       await dispatch(ctx, {

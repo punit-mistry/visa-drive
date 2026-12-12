@@ -14,6 +14,7 @@ import {
 } from "./lib/auth";
 import { AUDIT_ACTIONS, recordAudit } from "./lib/audit";
 import { fulfilDocumentRequest } from "./documentRequests";
+import { applyStatusChange, notifiableStaff } from "./lib/statusChange";
 import { requirePartnerDocumentAccess } from "./partnerDocuments";
 import {
   ACCEPTED_MIME_TYPES,
@@ -377,10 +378,77 @@ export const attach = mutation({
     }
 
     await recountApplicationDocuments(ctx, args.applicationId);
+    // Bump `updatedAt` so a customer who is actively uploading is never treated
+    // as idle by the stuck-documents reminder. Staff uploads do not count.
+    if (!access.actingAsStaff) {
+      await ctx.db.patch(args.applicationId, { updatedAt: now });
+    }
+
+    // Last mandatory document in: a booking waiting on the customer moves on to
+    // staff review without anyone having to flip the status by hand. Only the
+    // customer's own upload does this — a partner never changes status.
+    let documentsCompleted = false;
+    if (
+      !access.actingAsStaff &&
+      !access.viaPartner &&
+      application.status === "documents_pending"
+    ) {
+      const [applicants, openRequest] = await Promise.all([
+        ctx.db
+          .query("applicants")
+          .withIndex("by_application_order", (q) =>
+            q.eq("applicationId", args.applicationId),
+          )
+          .collect(),
+        ctx.db
+          .query("documentRequests")
+          .withIndex("by_application_status", (q) =>
+            q.eq("applicationId", args.applicationId).eq("status", "open"),
+          )
+          .first(),
+      ]);
+      const missing = await collectMissingMandatoryDocuments(
+        ctx,
+        application,
+        applicants,
+      );
+      if (missing.length === 0 && !openRequest) {
+        documentsCompleted = true;
+        const historyId = await applyStatusChange(ctx, {
+          application,
+          to: "documents_submitted",
+          note: "The customer uploaded the last required document.",
+          visibleToCustomer: true,
+          actor: access.user,
+          force: false,
+        });
+
+        // Tell the assigned agent, or — for an unassigned booking — the same
+        // managers/admins who are told about a new application.
+        const recipients: Id<"users">[] = application.assignedAgentId
+          ? [application.assignedAgentId]
+          : (await notifiableStaff(ctx)).map((u) => u._id);
+        for (const recipientId of recipients) {
+          await ctx.scheduler.runAfter(0, internal.notifications.dispatch, {
+            userId: recipientId,
+            type: NOTIFICATION_TYPES.DOCUMENTS_UPLOADED,
+            title: "All required documents uploaded",
+            body: `${application.customerName} has uploaded every required document for ${application.referenceId}. It is ready for review.`,
+            link: `/admin/applications/${application._id}`,
+            dedupeKey: `app:${application._id}:docscomplete:${recipientId}:${historyId}`,
+            applicationId: application._id,
+          });
+        }
+      }
+    }
 
     // Staff get one "documents uploaded" nudge per application per day — the
     // dedupe key folds a burst of eight passport scans into a single ping.
-    if (!access.actingAsStaff && application.assignedAgentId) {
+    if (
+      !access.actingAsStaff &&
+      !documentsCompleted &&
+      application.assignedAgentId
+    ) {
       await ctx.scheduler.runAfter(0, internal.notifications.dispatch, {
         userId: application.assignedAgentId,
         type: NOTIFICATION_TYPES.DOCUMENTS_UPLOADED,

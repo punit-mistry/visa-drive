@@ -5,6 +5,7 @@ import {
   hasPermission,
   isPartnerRole,
   isStaffRole,
+  PERMISSIONS,
   resolvePermissions,
   roleAtLeast,
   type Permission,
@@ -475,10 +476,8 @@ export async function requireBookingEditor(
     authError("NOT_FOUND", "Application not found.");
   }
 
-  if (application.userId === user._id) {
-    return { user, application, isOwner: true, viaPartner: false, partner: null };
-  }
-
+  // The partner branch runs first: an agent who entered their own email as the
+  // customer owns the row too, and must still count as the placing partner.
   if (isPartnerRole(user.role) && application.partnerId) {
     const partner = await getPartnerForUser(ctx, user._id);
     if (
@@ -489,14 +488,34 @@ export async function requireBookingEditor(
       return {
         user,
         application,
-        isOwner: false,
+        isOwner: application.userId === user._id,
         viaPartner: true,
         partner,
       };
     }
   }
 
+  if (application.userId === user._id) {
+    return { user, application, isOwner: true, viaPartner: false, partner: null };
+  }
+
   authError("FORBIDDEN", "You do not have access to this application.");
+}
+
+/**
+ * `requireBookingEditor` lets the owning traveller through before it looks at
+ * `partnerId`. On a B2B booking the agent is the applicant side, so the
+ * traveller must not edit it — only the placing partner (or staff with
+ * `application:update_status`) may.
+ */
+export async function assertNotManagedByAgent(
+  ctx: AnyCtx,
+  application: Doc<"applications">,
+  viaPartner: boolean,
+): Promise<void> {
+  if (!application.partnerId || viaPartner) return;
+  if (await callerHasPermission(ctx, PERMISSIONS.APPLICATION_UPDATE_STATUS)) return;
+  authError("FORBIDDEN", "Your travel agent manages this booking.");
 }
 
 /**

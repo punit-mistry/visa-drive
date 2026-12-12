@@ -7,6 +7,7 @@ import {
   requireApplicationAccess,
   type ApplicationAccess,
 } from "./lib/auth";
+import { recordAudit } from "./lib/audit";
 import { PERMISSIONS } from "../lib/constants/roles";
 import { recountApplicationDocuments } from "./documents";
 import { isBookingLocked } from "./lib/appointments";
@@ -81,6 +82,12 @@ function assertEditable(
 
   if (staffMayEdit) return;
 
+  // On a B2B booking the agent is the applicant side; the owning traveller is
+  // not (`viaPartner` is true only for the placing partner).
+  if (application.partnerId && !access.viaPartner && !access.actingAsStaff) {
+    authError("FORBIDDEN", "Your travel agent manages this booking.");
+  }
+
   if (access.actingAsStaff) {
     authError(
       "FORBIDDEN",
@@ -107,6 +114,30 @@ function assertEditable(
         "This application is already being processed and can no longer be edited. Message the VisaDrive team if something is wrong.",
     });
   }
+}
+
+/**
+ * After submit the price is frozen and payments charge it, so the applicant
+ * side may not add or remove travellers (there is no repricing). Editing an
+ * existing traveller and reordering stay open. Staff with the update grant are
+ * exempt; the caller audits their change.
+ */
+function assertRosterChangeAllowed(
+  application: Doc<"applications">,
+  access: ApplicationAccess,
+): boolean {
+  const staffMayEdit =
+    access.viaStaff &&
+    access.staff?.permissions.has(PERMISSIONS.APPLICATION_UPDATE_STATUS) === true;
+  if (staffMayEdit) return !application.isDraft;
+  if (!application.isDraft) {
+    throw new ConvexError({
+      code: "NOT_EDITABLE",
+      message:
+        "Your booking is submitted. To add or remove a traveller, contact VisaDrive.",
+    });
+  }
+  return false;
 }
 
 export const listByApplication = query({
@@ -173,6 +204,7 @@ export const upsert = mutation({
     }
 
     /* ------------------------------- insert ------------------------------- */
+    const staffAfterSubmit = assertRosterChangeAllowed(application, access);
     if (existing.length >= 20) {
       throw new ConvexError({
         code: "TOO_MANY_TRAVELLERS",
@@ -200,6 +232,16 @@ export const upsert = mutation({
     }
 
     await ctx.db.patch(args.applicationId, { updatedAt: now });
+    if (staffAfterSubmit) {
+      await recordAudit(ctx, {
+        actor: access.user,
+        action: "application.traveller_added",
+        entityType: "application",
+        entityId: application._id,
+        summary: `${access.user.fullName} added a traveller to submitted ${application.referenceId}; pricing unchanged.`,
+        after: { applicantId },
+      });
+    }
     // The mandatory-document count scales with the number of travellers.
     await recountApplicationDocuments(ctx, args.applicationId);
 
@@ -229,6 +271,7 @@ export const remove = mutation({
   handler: async (ctx, args) => {
     const access = await requireApplicationAccess(ctx, args.applicationId);
     assertEditable(access.application, access);
+    const staffAfterSubmit = assertRosterChangeAllowed(access.application, access);
 
     const applicant = await ctx.db.get(args.applicantId);
     if (!applicant || applicant.applicationId !== args.applicationId) {
@@ -269,6 +312,16 @@ export const remove = mutation({
     }
 
     await ctx.db.patch(args.applicationId, { updatedAt: Date.now() });
+    if (staffAfterSubmit) {
+      await recordAudit(ctx, {
+        actor: access.user,
+        action: "application.traveller_removed",
+        entityType: "application",
+        entityId: access.application._id,
+        summary: `${access.user.fullName} removed a traveller from submitted ${access.application.referenceId}; pricing unchanged.`,
+        before: { applicantId: args.applicantId },
+      });
+    }
     await recountApplicationDocuments(ctx, args.applicationId);
 
     return null;

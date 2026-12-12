@@ -11,6 +11,7 @@ import {
 } from "./_generated/server";
 import { applicationStatus, paymentStatus } from "./schema";
 import {
+  assertNotManagedByAgent,
   authError,
   requireApplicationAccess,
   requireBookingEditor,
@@ -19,9 +20,15 @@ import {
 } from "./lib/auth";
 import { AUDIT_ACTIONS, recordAudit } from "./lib/audit";
 import { generateReference } from "./lib/references";
+import {
+  applyStatusChange,
+  notifiableStaff,
+  writeStatusHistory,
+} from "./lib/statusChange";
 import { applyTravelerToApplication } from "./lib/travellers";
 import {
   appointmentSummary,
+  isBookingLocked,
   isPaymentAvailable,
   withoutStaffNote,
 } from "./lib/appointments";
@@ -33,7 +40,6 @@ import {
 import { computePricing, type PriceBreakdown } from "../lib/helpers/pricing";
 import {
   marginSnapshot,
-  notifyPartnerOfApplicationEvent,
   onPartnerBookingSubmitted,
   recountPartner,
   resolvePartnerQuote,
@@ -87,45 +93,42 @@ export function pricingForProduct(
   });
 }
 
-async function writeStatusHistory(
+/**
+ * A direct booking starts with the customer as its primary traveller, built
+ * from their profile, so the Travellers step only asks for what is missing.
+ * Idempotent: does nothing once the application has any applicant.
+ */
+async function seedOwnApplicant(
   ctx: MutationCtx,
-  application: Doc<"applications">,
-  toStatus: ApplicationStatus,
-  opts: {
-    fromStatus?: ApplicationStatus;
-    note?: string;
-    visibleToCustomer: boolean;
-    changedBy?: Doc<"users"> | null;
-  },
+  applicationId: Id<"applications">,
+  user: Doc<"users">,
 ): Promise<void> {
-  await ctx.db.insert("statusHistory", {
-    applicationId: application._id,
-    userId: application.userId,
-    fromStatus: opts.fromStatus,
-    toStatus,
-    note: opts.note,
-    visibleToCustomer: opts.visibleToCustomer,
-    changedBy: opts.changedBy?._id,
-    changedByName: opts.changedBy?.fullName ?? "VisaDrive",
-    createdAt: Date.now(),
+  const existing = await ctx.db
+    .query("applicants")
+    .withIndex("by_application_order", (q) =>
+      q.eq("applicationId", applicationId),
+    )
+    .first();
+  if (existing) return;
+
+  const parts = (user.fullName ?? "").trim().split(/\s+/).filter(Boolean);
+  const now = Date.now();
+  await ctx.db.insert("applicants", {
+    applicationId,
+    userId: user._id,
+    isPrimary: true,
+    orderIndex: 0,
+    firstName: parts.length > 1 ? parts.slice(0, -1).join(" ") : (parts[0] ?? ""),
+    lastName: parts.length > 1 ? parts[parts.length - 1] : "",
+    email: user.email || undefined,
+    phone: user.phone || undefined,
+    createdAt: now,
+    updatedAt: now,
   });
 }
 
-/** Active staff who should be told about a new booking. Bounded by `.take`. */
-async function notifiableStaff(ctx: MutationCtx): Promise<Doc<"users">[]> {
-  const roles = ["manager", "admin", "super_admin"] as const;
-  const batches = await Promise.all(
-    roles.map((role) =>
-      ctx.db
-        .query("users")
-        .withIndex("by_status_role", (q) =>
-          q.eq("status", "active").eq("role", role),
-        )
-        .take(25),
-    ),
-  );
-  return batches.flat();
-}
+/** Wizard steps: 1 = Appointment dates, 2 = Travellers, 3 = Review & submit. */
+const WIZARD_LAST_STEP = 3;
 
 function csvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
@@ -198,10 +201,14 @@ export const createDraft = mutation({
       .collect();
 
     const reusable = existingDrafts.find(
-      (d) => d.visaProductId === args.visaProductId && d.status === "draft",
+      (d) =>
+        d.visaProductId === args.visaProductId &&
+        d.status === "draft" &&
+        !d.partnerId,
     );
 
     if (reusable) {
+      await seedOwnApplicant(ctx, reusable._id, user);
       await ctx.db.patch(reusable._id, {
         travellerCount,
         pricing,
@@ -249,6 +256,7 @@ export const createDraft = mutation({
       updatedAt: now,
     });
 
+    await seedOwnApplicant(ctx, applicationId, user);
     await recountApplicationDocuments(ctx, applicationId);
 
     return { applicationId, referenceId, reused: false };
@@ -283,7 +291,11 @@ export const saveDraftStep = mutation({
     // is, or the partner who placed it. Deliberately not staff: the CRM has
     // its own audited `updateTripDetails`, and autosaving over a half-typed
     // form from the office is the bug that rule avoids.
-    const { application } = await requireBookingEditor(ctx, args.applicationId);
+    const { application, viaPartner } = await requireBookingEditor(
+      ctx,
+      args.applicationId,
+    );
+    await assertNotManagedByAgent(ctx, application, viaPartner);
 
     if (!application.isDraft) {
       throw new ConvexError({
@@ -302,7 +314,10 @@ export const saveDraftStep = mutation({
     };
 
     if (typeof args.step === "number") {
-      patch.currentStep = Math.max(1, Math.min(Math.floor(args.step), 10));
+      patch.currentStep = Math.max(
+        1,
+        Math.min(Math.floor(args.step), WIZARD_LAST_STEP),
+      );
     }
     if (termsAccepted === true) patch.termsAcceptedAt = now;
     if (termsAccepted === false) patch.termsAcceptedAt = undefined;
@@ -327,6 +342,7 @@ export const getDraft = query({
   args: { applicationId: v.id("applications") },
   handler: async (ctx, args) => {
     const editor = await requireBookingEditor(ctx, args.applicationId);
+    await assertNotManagedByAgent(ctx, editor.application, editor.viaPartner);
     // On a B2B booking the owner is the end traveller; the agent's margin is
     // the agent's business, so only the partner who placed it sees it.
     // The applicant side never sees the office's internal appointment note.
@@ -382,7 +398,11 @@ export const listMyDrafts = query({
       )
       .order("desc")
       .take(25);
-    return drafts.map((d) => withoutStaffNote(withoutMargin(d)));
+    // A partner's draft is the agent's to edit; listing it for the traveller
+    // would offer a "Continue" link they can no longer open.
+    return drafts
+      .filter((d) => !d.partnerId)
+      .map((d) => withoutStaffNote(withoutMargin(d)));
   },
 });
 
@@ -517,6 +537,16 @@ export const submit = mutation({
       };
     }
 
+    // A B2B draft is the agent's to submit: the owning traveller must not be
+    // able to push it through at base price with a stale margin.
+    if (application.partnerId && !editor.viaPartner) {
+      throw new ConvexError({
+        code: "FORBIDDEN",
+        message:
+          "This booking is managed by your travel agent, so only they can submit it.",
+      });
+    }
+
     const now = Date.now();
     const product = await ctx.db.get(application.visaProductId);
     if (!product) authError("NOT_FOUND", "This visa service is no longer available.");
@@ -636,19 +666,22 @@ export const submit = mutation({
       problems.push("Accept the terms and conditions to continue.");
     }
 
-    if (
-      problems.length > 0 ||
-      applicantIssues.length > 0 ||
-      missingDocuments.length > 0
-    ) {
+    // Missing documents no longer block a direct booking: it is submitted into
+    // `documents_pending` and the customer uploads from the "Next steps" list.
+    if (problems.length > 0 || applicantIssues.length > 0) {
       throw new ConvexError({
         code: "INCOMPLETE_APPLICATION",
         message: "This application is not complete yet.",
         problems,
         applicants: applicantIssues,
-        documents: missingDocuments,
+        documents: [],
       });
     }
+
+    const submittedStatus =
+      missingDocuments.length > 0
+        ? ("documents_pending" as const)
+        : ("submitted" as const);
 
     /* ------------------------------- freeze -------------------------------- */
 
@@ -683,7 +716,7 @@ export const submit = mutation({
         : ("unpaid" as const);
 
     await ctx.db.patch(application._id, {
-      status: "submitted",
+      status: submittedStatus,
       paymentStatus: nextPaymentStatus,
       pricing,
       ...(partnerMargin ? { partnerMargin } : {}),
@@ -695,7 +728,7 @@ export const submit = mutation({
       },
       travellerCount: applicants.length,
       isDraft: false,
-      currentStep: Math.max(application.currentStep, 5),
+      currentStep: WIZARD_LAST_STEP,
       termsAcceptedAt: application.termsAcceptedAt ?? now,
       submittedAt: now,
       updatedAt: now,
@@ -703,11 +736,13 @@ export const submit = mutation({
 
     const submitted = (await ctx.db.get(application._id))!;
 
-    await writeStatusHistory(ctx, submitted, "submitted", {
+    await writeStatusHistory(ctx, submitted, submittedStatus, {
       fromStatus: "draft",
       note: editor.viaPartner
         ? `Application submitted by ${editor.partner?.agencyName ?? "a VisaDrive partner"}.`
-        : "Application submitted by the customer.",
+        : submittedStatus === "documents_pending"
+          ? "Application submitted by the customer. Required documents are still to be uploaded."
+          : "Application submitted by the customer.",
       visibleToCustomer: true,
       changedBy: user,
     });
@@ -735,7 +770,10 @@ export const submit = mutation({
       userId: submitted.userId,
       type: NOTIFICATION_TYPES.BOOKING_SUBMITTED,
       title: `Application ${submitted.referenceId} received`,
-      body: `We have your ${submitted.visaProductName} application for ${submitted.destinationName}. Our team will review it shortly.`,
+      body:
+        submittedStatus === "documents_pending"
+          ? `We have your ${submitted.visaProductName} application for ${submitted.destinationName}. Next step: upload your required documents from your dashboard.`
+          : `We have your ${submitted.visaProductName} application for ${submitted.destinationName}. Our team will review it shortly.`,
       link: `/dashboard/applications/${submitted._id}`,
       dedupeKey: dedupeKeys.bookingSubmitted(submitted._id),
       applicationId: submitted._id,
@@ -1333,8 +1371,12 @@ export const getForAdmin = query({
             bookingCount: partner.bookingCount,
           }
         : null,
+      // Staff may only cancel a draft; the customer submits it.
       allowedTransitions:
-        ALLOWED_TRANSITIONS[access.application.status as ApplicationStatus] ?? [],
+        access.application.status === "draft"
+          ? ["cancelled"]
+          : (ALLOWED_TRANSITIONS[access.application.status as ApplicationStatus] ??
+            []),
       statusConfig:
         APPLICATION_STATUS_CONFIG[access.application.status as ApplicationStatus],
     };
@@ -1344,93 +1386,6 @@ export const getForAdmin = query({
 /* -------------------------------------------------------------------------- */
 /*                              status management                             */
 /* -------------------------------------------------------------------------- */
-
-async function applyStatusChange(
-  ctx: MutationCtx,
-  args: {
-    application: Doc<"applications">;
-    to: ApplicationStatus;
-    note?: string;
-    visibleToCustomer: boolean;
-    actor: Doc<"users">;
-    force: boolean;
-  },
-): Promise<void> {
-  const { application, to, actor } = args;
-  const from = application.status as ApplicationStatus;
-  const now = Date.now();
-
-  const patch: Partial<Doc<"applications">> = { status: to, updatedAt: now };
-  if (to === "completed") patch.completedAt = now;
-  if (to === "cancelled") patch.cancelledAt = now;
-
-  await ctx.db.patch(application._id, patch);
-
-  await writeStatusHistory(ctx, application, to, {
-    fromStatus: from,
-    note: args.note,
-    visibleToCustomer: args.visibleToCustomer,
-    changedBy: actor,
-  });
-
-  await recordAudit(ctx, {
-    actor,
-    action: AUDIT_ACTIONS.APPLICATION_STATUS_CHANGED,
-    entityType: "application",
-    entityId: application._id,
-    summary: `${application.referenceId}: ${from} → ${to}`,
-    before: { status: from },
-    after: { status: to, note: args.note },
-  });
-
-  if (args.force) {
-    // A forced move broke the state machine on purpose. It gets its own row so
-    // "who overrode what" is answerable without diffing the whole audit log.
-    await recordAudit(ctx, {
-      actor,
-      action: "application.status_forced",
-      entityType: "application",
-      entityId: application._id,
-      summary: `${actor.fullName} forced ${application.referenceId} from ${from} to ${to}, bypassing the allowed transitions.`,
-      before: { status: from },
-      after: { status: to, note: args.note },
-    });
-  }
-
-  if (args.visibleToCustomer) {
-    const config = APPLICATION_STATUS_CONFIG[to];
-    await ctx.scheduler.runAfter(0, internal.notifications.dispatch, {
-      userId: application.userId,
-      type: NOTIFICATION_TYPES.APPLICATION_STATUS_CHANGED,
-      title: `${application.referenceId}: ${config.customerLabel}`,
-      body: args.note?.trim() || config.description,
-      link: `/dashboard/applications/${application._id}`,
-      dedupeKey: dedupeKeys.applicationStatus(application._id, to),
-      applicationId: application._id,
-    });
-
-    // The agent who placed a B2B booking gets their own copy, under its own
-    // dedupe key — they are the one the traveller will phone. A no-op on a
-    // direct booking, where `partnerId` is unset.
-    await notifyPartnerOfApplicationEvent(ctx, application, {
-      type:
-        to === "completed"
-          ? NOTIFICATION_TYPES.PARTNER_BOOKING_COMPLETED
-          : NOTIFICATION_TYPES.PARTNER_BOOKING_STATUS_CHANGED,
-      title: `${application.referenceId}: ${config.label}`,
-      body: `${application.customerName} — ${args.note?.trim() || config.description}`,
-      dedupeKey: dedupeKeys.partnerBookingStatus(application._id, to),
-      statusLabel: config.label,
-      reason: args.note?.trim(),
-    });
-  }
-
-  // Volume and margin exclude cancelled bookings, so a cancellation from the
-  // CRM has to move the partner's counters too.
-  if (application.partnerId && (to === "cancelled" || to === "completed")) {
-    await recountPartner(ctx, application.partnerId);
-  }
-}
 
 export const updateStatus = mutation({
   args: {
@@ -1455,6 +1410,19 @@ export const updateStatus = mutation({
     const to = args.status as ApplicationStatus;
 
     if (from === to) return null;
+
+    // A draft belongs to the applicant until they submit it; staff moving it
+    // onward would skip validation, pricing and the submit notifications.
+    // Cancelling it is the one move the office may make, and never forced.
+    if (from === "draft" && to !== "cancelled") {
+      throw new ConvexError({
+        code: "INVALID_TRANSITION",
+        message: "Drafts are submitted by the customer.",
+        from,
+        to,
+        allowed: ["cancelled"],
+      });
+    }
 
     const force = args.force === true;
     if (!canTransition(from, to)) {
@@ -1585,6 +1553,97 @@ export const updateTripDetails = mutation({
   },
 });
 
+/**
+ * The customer filling in their trip details AFTER submission (the booking
+ * wizard no longer asks for them). Owner only — a partner agent or staff use
+ * their own routes — and only while the booking is still open to the
+ * customer's changes, i.e. before processing starts.
+ */
+export const updateMyTripDetails = mutation({
+  args: {
+    applicationId: v.id("applications"),
+    patch: v.object({
+      travelPurpose: v.optional(v.string()),
+      intendedArrivalDate: v.optional(v.union(v.number(), v.null())),
+      intendedDepartureDate: v.optional(v.union(v.number(), v.null())),
+    }),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const { user, application, isOwner } = await requireBookingEditor(
+      ctx,
+      args.applicationId,
+    );
+    if (!isOwner) {
+      authError("FORBIDDEN", "Only the booking's owner can edit these details.");
+    }
+    if (application.partnerId) {
+      authError(
+        "FORBIDDEN",
+        "Your travel agent manages this booking, so they add the trip details.",
+      );
+    }
+    if (
+      application.isDraft ||
+      isBookingLocked(application) ||
+      (application.status !== "submitted" &&
+        application.status !== "documents_pending")
+    ) {
+      throw new ConvexError({
+        code: "NOT_EDITABLE",
+        message: "Trip details can no longer be changed on this booking.",
+      });
+    }
+
+    const patch: Partial<Doc<"applications">> = { updatedAt: Date.now() };
+    const before: Record<string, unknown> = {};
+    const after: Record<string, unknown> = {};
+
+    if (args.patch.travelPurpose !== undefined) {
+      const trimmed = args.patch.travelPurpose.trim().slice(0, 200);
+      patch.travelPurpose = trimmed.length > 0 ? trimmed : undefined;
+      before.travelPurpose = application.travelPurpose;
+      after.travelPurpose = patch.travelPurpose;
+    }
+    for (const key of ["intendedArrivalDate", "intendedDepartureDate"] as const) {
+      const value = args.patch[key];
+      if (value === undefined) continue;
+      patch[key] = value === null ? undefined : value;
+      before[key] = application[key];
+      after[key] = patch[key];
+    }
+
+    const arrival = "intendedArrivalDate" in after
+      ? patch.intendedArrivalDate
+      : application.intendedArrivalDate;
+    const departure = "intendedDepartureDate" in after
+      ? patch.intendedDepartureDate
+      : application.intendedDepartureDate;
+    if (arrival !== undefined && departure !== undefined && departure < arrival) {
+      throw new ConvexError({
+        code: "VALIDATION",
+        message: "The return date cannot be before the arrival date.",
+      });
+    }
+
+    if (Object.keys(after).length === 0) return null;
+
+    await ctx.db.patch(application._id, patch);
+
+    await recordAudit(ctx, {
+      actor: user,
+      action: "application.trip_details_updated",
+      entityType: "application",
+      entityId: application._id,
+      summary: `${user.fullName} added trip details to ${application.referenceId}`,
+      before,
+      after,
+    });
+
+    return null;
+  },
+});
+
 export const bulkUpdateStatus = mutation({
   args: {
     applicationIds: v.array(v.id("applications")),
@@ -1621,6 +1680,13 @@ export const bulkUpdateStatus = mutation({
       const from = application.status as ApplicationStatus;
       if (from === to) {
         skipped.push({ applicationId, reason: "Already in that status" });
+        continue;
+      }
+      if (from === "draft" && to !== "cancelled") {
+        skipped.push({
+          applicationId,
+          reason: "Drafts are submitted by the customer",
+        });
         continue;
       }
       // Bulk never forces — an override has to be a deliberate, single act.

@@ -25,7 +25,7 @@ import { applyTravelerToApplication } from "./lib/travellers";
 import { APPLICATION_STATUS_CONFIG } from "../lib/constants/statuses";
 import type { ApplicationStatus } from "../lib/constants/statuses";
 import { recountApplicationDocuments } from "./documents";
-import { isStaffRole } from "../lib/constants/roles";
+import { isPartnerRole, isStaffRole } from "../lib/constants/roles";
 
 /* ============================================================================
  * B2B bookings — the partner's own side of the product.
@@ -73,6 +73,14 @@ async function resolveCustomerUser(
         code: "VALIDATION",
         message:
           "That email belongs to a VisaDrive staff account. Use the traveller's own address.",
+        field: "email",
+      });
+    }
+    if (isPartnerRole(existing.role)) {
+      throw new ConvexError({
+        code: "VALIDATION",
+        message:
+          "That email belongs to a partner account. Use the traveller's own address.",
         field: "email",
       });
     }
@@ -1240,6 +1248,21 @@ export const applySavedTravellers = mutation({
     assertPartnerCanEdit(application);
     const customer = await customerForApplication(ctx, partner._id, application);
 
+    // After submission the price is frozen to the traveller count, so only
+    // travellers already on the booking may be refreshed.
+    const onBooking = application.isDraft
+      ? null
+      : new Set(
+          (
+            await ctx.db
+              .query("applicants")
+              .withIndex("by_application_order", (q) =>
+                q.eq("applicationId", application._id),
+              )
+              .collect()
+          ).map((a) => a.travelerId as string | undefined),
+        );
+
     const applicantIds: Id<"applicants">[] = [];
     for (const travelerId of args.travelerIds.slice(0, 20)) {
       const traveler = await ctx.db.get(travelerId);
@@ -1249,6 +1272,13 @@ export const applySavedTravellers = mutation({
         traveler.partnerCustomerId !== customer._id
       ) {
         authError("NOT_FOUND", "Saved traveller not found.");
+      }
+      if (onBooking && !onBooking.has(traveler._id)) {
+        throw new ConvexError({
+          code: "NOT_EDITABLE",
+          message:
+            "This booking is submitted. To add or remove a traveller, contact VisaDrive.",
+        });
       }
       const { applicantId } = await applyTravelerToApplication(ctx, {
         traveler,

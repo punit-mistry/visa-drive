@@ -30,6 +30,7 @@ import {
   type CatalogueFixture,
   type T,
   type UserFixture,
+  seededApplicantId,
 } from "./harness";
 
 /* -------------------------------------------------------------------------- */
@@ -1188,6 +1189,7 @@ describe("the direct booking flow is unchanged", () => {
     );
     await signedIn.mutation(api.applicants.upsert, {
       applicationId,
+      applicantId: await seededApplicantId(t, applicationId),
       data: { firstName: "Asha", lastName: "Rao", isPrimary: true },
     });
     await addPreferredDate(signedIn, applicationId);

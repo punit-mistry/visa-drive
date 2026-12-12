@@ -202,6 +202,24 @@ export async function makeCatalogue(
 /* -------------------------------------------------------------------------- */
 
 /**
+ * `createDraft` seeds the customer as the primary traveller. A test that wants
+ * to fill in that traveller (rather than add a second one) edits this row.
+ */
+export async function seededApplicantId(
+  t: T,
+  applicationId: Id<"applications">,
+): Promise<Id<"applicants">> {
+  const row = await t.run((ctx) =>
+    ctx.db
+      .query("applicants")
+      .withIndex("by_application_order", (q) => q.eq("applicationId", applicationId))
+      .first(),
+  );
+  if (!row) throw new Error("expected createDraft to seed an applicant");
+  return row._id;
+}
+
+/**
  * An application written straight into the database, so a test can start from
  * any status without walking the whole wizard.
  */
