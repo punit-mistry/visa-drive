@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useQuery } from "convex/react";
-import { ArrowRight, ExternalLink, Globe } from "lucide-react";
+import { ChevronRight, ExternalLink, Globe } from "lucide-react";
 
 import { api } from "@/convex/_generated/api";
 import {
@@ -54,25 +54,22 @@ interface DestinationDetailData {
 }
 
 /**
- * Breadcrumbs for a dark masthead.
- *
- * `Crumbs` reads its colours from the semantic tokens, and the `.dark` class
- * redefines exactly those tokens — so scoping it to the nav gives light type
- * on the photograph without a second set of hard-coded colours.
+ * Breadcrumbs for the light hero. Kept under the old export name because the
+ * visa product page imports it.
  */
 export function DarkCrumbs({
   items,
 }: {
   items: Array<{ label: string; href?: string }>;
 }) {
-  return <Crumbs className="dark" items={items} />;
+  return <Crumbs items={items} />;
 }
 
 /**
  * One country, laid out as a feature.
  *
- * The page opens on a full-bleed photograph, then settles into the warm
- * paper-and-white editorial grounds the homepage uses. Everything on it comes
+ * A light hero (flag, name, one line), a fact strip, then the visa products
+ * as large cards, on the same grounds as the homepage. Everything on it comes
  * from `destinations.getBySlug` — summary, highlights, travel notes, products
  * and FAQs. Fields the admin has left blank are omitted entirely rather than
  * filled in, including the fact strip under the headline: each figure there
@@ -88,18 +85,18 @@ export function DestinationDetail({ slug }: { slug: string }) {
 
   if (destination === null) {
     return (
-      <section className="bg-paper py-20 sm:py-24 lg:py-32">
-        <div className="container-wide">
+      <section className="bg-background py-16 md:py-28">
+        <div className="container-page">
           <EmptyState
           icon={Globe}
           title="We could not find that destination"
           description="It may have been renamed, or it is not published yet."
           action={
             <div className="flex flex-col gap-3 sm:flex-row">
-              <Button asChild>
+              <Button asChild className="rounded-full">
                 <Link href="/destinations">Browse destinations</Link>
               </Button>
-              <Button asChild variant="outline">
+              <Button asChild variant="outline" className="rounded-full">
                 <Link href="/contact">Ask us about this country</Link>
               </Button>
             </div>
@@ -148,117 +145,82 @@ export function DestinationDetail({ slug }: { slug: string }) {
       )}
 
       {/* ------------------------------- hero ------------------------------- */}
-      <section className="relative isolate flex min-h-[34rem] flex-col justify-end overflow-hidden bg-ink-black sm:min-h-[40rem] lg:min-h-[46rem]">
-        {/* The photograph carries no negative z-index: inside an `isolate`
-            parent a -z-10 layer paints behind the parent's own background
-            and vanishes. Text sits in a later sibling instead. */}
-        <CountryImage
-          src={destination.heroImageUrl ?? destination.cardImageUrl}
-          countryCode={destination.countryCode}
-          flagEmoji={destination.flagEmoji}
-          name={destination.name}
-          priority
-          fallbackTone="dark"
-          sizes="100vw"
-          className="absolute inset-0 h-full w-full"
-        />
-
-        <div
-          aria-hidden
-          className="absolute inset-0 bg-gradient-to-t from-ink-black via-ink-black/60 via-45% to-ink-black/25"
-        />
-        <div
-          aria-hidden
-          className="absolute inset-0 bg-gradient-to-r from-ink-black/70 via-transparent to-transparent"
-        />
-
-        <div className="container-wide relative z-10 pb-12 pt-10 sm:pb-14 lg:pb-20">
-          <DarkCrumbs
+      <section className="bg-background pb-16 pt-8 sm:pb-20">
+        <div className="container-page">
+          <Crumbs
             items={[
               { label: "Destinations", href: "/destinations" },
               { label: destination.name },
             ]}
           />
 
-          <FadeIn className="mt-16 sm:mt-24 lg:mt-32">
-            <p className="text-eyebrow-dark flex items-center gap-2.5">
-              <span aria-hidden className="text-base leading-none">
-                {destination.flagEmoji}
-              </span>
-              {destination.region ?? "Destination"}
-            </p>
-
-            <h1 className="display-xl mt-5 max-w-5xl text-paper">
+          <FadeIn className="mx-auto mt-10 flex max-w-3xl flex-col items-center text-center sm:mt-14">
+            <span aria-hidden className="text-7xl leading-none sm:text-8xl">
+              {destination.flagEmoji}
+            </span>
+            <p className="text-eyebrow mt-6">{destination.region ?? "Destination"}</p>
+            <h1 className="mt-3 text-balance text-4xl font-semibold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
               {destination.name} visas
             </h1>
+            <p className="mt-4 max-w-xl text-lg leading-relaxed text-muted-foreground">
+              {destination.tagline ?? destination.summary}
+            </p>
 
-            <div className="mt-8 grid gap-8 lg:grid-cols-12 lg:items-end">
-              <div className="max-w-2xl lg:col-span-7">
-                {destination.tagline && (
-                  <p className="text-lg leading-relaxed text-white/80 sm:text-xl">
-                    {destination.tagline}
-                  </p>
-                )}
-                <p
-                  className={cn(
-                    "max-w-xl text-base leading-relaxed text-white/60",
-                    destination.tagline && "mt-4",
-                  )}
-                >
-                  {destination.summary}
-                </p>
-              </div>
-
-              <div className="flex flex-col gap-3 sm:flex-row lg:col-span-5 lg:justify-end">
-                <Button
-                  asChild
-                  size="lg"
-                  className="h-12 px-7 text-[15px] font-semibold"
-                >
-                  <a href="#visa-options">
-                    See visa options
-                    <ArrowRight className="size-4" aria-hidden />
-                  </a>
-                </Button>
-                <Button
-                  asChild
-                  size="lg"
-                  variant="outline"
-                  className="h-12 border-white/30 bg-white/5 px-6 text-[15px] font-semibold text-white backdrop-blur-sm hover:border-white/50 hover:bg-white/10 hover:text-white dark:border-white/30 dark:bg-white/5"
-                >
-                  <Link href={contactHref}>Ask about {destination.name}</Link>
-                </Button>
-              </div>
+            <div className="mt-8 flex flex-col gap-3 sm:flex-row">
+              <Button asChild size="lg" className="h-12 rounded-full px-7 text-[15px] font-semibold">
+                <a href="#visa-options">See visa options</a>
+              </Button>
+              <Link
+                href={contactHref}
+                className="inline-flex h-12 items-center justify-center gap-0.5 rounded-full px-4 text-[15px] font-medium text-brand focus-brand hover:underline"
+              >
+                Ask about {destination.name}
+                <ChevronRight className="size-4" aria-hidden />
+              </Link>
             </div>
-
-            {facts.length > 0 && (
-              <dl className="mt-12 grid grid-cols-2 gap-x-8 gap-y-8 border-t border-white/15 pt-8 sm:grid-cols-4 lg:mt-16">
-                {facts.map((fact) => (
-                  <div key={fact.label}>
-                    <dt className="text-eyebrow-dark">{fact.label}</dt>
-                    <dd className="mt-3">
-                      <span className="numeral block text-3xl leading-none text-paper sm:text-4xl">
-                        {fact.value}
-                      </span>
-                      {fact.demo && <DemoContentBadge className="mt-3" />}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            )}
           </FadeIn>
+
+          {(destination.heroImageUrl ?? destination.cardImageUrl) && (
+            <FadeIn delay={0.1} className="mt-12 sm:mt-16">
+              <CountryImage
+                src={destination.heroImageUrl ?? destination.cardImageUrl}
+                countryCode={destination.countryCode}
+                flagEmoji={destination.flagEmoji}
+                name={destination.name}
+                priority
+                sizes="(max-width: 1200px) 100vw, 1200px"
+                className="aspect-[16/9] w-full rounded-3xl border border-border sm:aspect-[21/9]"
+              />
+            </FadeIn>
+          )}
+
+          {facts.length > 0 && (
+            <dl className="mt-10 grid grid-cols-2 gap-px overflow-hidden rounded-3xl border border-border bg-border sm:mt-12 sm:grid-cols-4">
+              {facts.map((fact) => (
+                <div key={fact.label} className="bg-card p-5 sm:p-6">
+                  <dt className="text-sm text-muted-foreground">{fact.label}</dt>
+                  <dd className="mt-2">
+                    <span className="block text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+                      {fact.value}
+                    </span>
+                    {fact.demo && <DemoContentBadge className="mt-2" />}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          )}
         </div>
       </section>
 
       {/* ------------------------ about + highlights ------------------------ */}
       {(destination.highlights.length > 0 || destination.description) && (
-        <section className="bg-background py-20 sm:py-24 lg:py-32">
-          <div className="container-wide">
+        <section className="bg-surface py-16 md:py-28">
+          <div className="container-page">
             {destination.description && (
               <Reveal className="grid gap-8 lg:grid-cols-12 lg:gap-16">
                 <div className="lg:col-span-5">
                   <p className="text-eyebrow">The destination</p>
-                  <h2 className="display-lg mt-4 text-foreground">
+                  <h2 className="mt-3 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
                     About travelling to {destination.name}
                   </h2>
                 </div>
@@ -278,14 +240,14 @@ export function DestinationDetail({ slug }: { slug: string }) {
               >
                 <div className="lg:col-span-5">
                   <p className="text-eyebrow">Highlights</p>
-                  <h2 className="display-lg mt-4 text-foreground">Good to know</h2>
+                  <h2 className="mt-3 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">Good to know</h2>
                 </div>
                 <ul className="divide-y divide-border border-y border-border lg:col-span-7">
                   {destination.highlights.map((highlight, index) => (
                     <li key={highlight} className="flex items-baseline gap-5 py-5 sm:gap-8">
                       <span
                         aria-hidden
-                        className="numeral w-8 shrink-0 text-xl text-brand"
+                        className="w-8 shrink-0 text-xl font-semibold text-muted-foreground"
                       >
                         {String(index + 1).padStart(2, "0")}
                       </span>
@@ -302,18 +264,16 @@ export function DestinationDetail({ slug }: { slug: string }) {
       )}
 
       {/* --------------------------- visa products --------------------------- */}
-      <section id="visa-options" className="scroll-mt-24 bg-paper py-20 sm:py-24 lg:py-32">
-        <div className="container-wide">
-          <Reveal className="max-w-3xl">
+      <section id="visa-options" className="scroll-mt-24 bg-background py-16 md:py-28">
+        <div className="container-page">
+          <Reveal className="mx-auto max-w-2xl text-center">
             <p className="text-eyebrow">Visa options</p>
-            <h2 className="display-xl mt-4 text-foreground">
-              What you can
-              <br />
-              apply for
+            <h2 className="mt-3 text-balance text-4xl font-semibold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
+              What you can apply for
             </h2>
           </Reveal>
 
-          <div className="mt-12 lg:mt-16">
+          <div className="mt-14">
             {destination.products.length === 0 ? (
               <Reveal>
                 <EmptyState
@@ -321,7 +281,7 @@ export function DestinationDetail({ slug }: { slug: string }) {
                   title="No visa types are published for this destination yet"
                   description="We may still be able to help with your application. Tell us about your trip and we will come back to you."
                   action={
-                    <Button asChild>
+                    <Button asChild className="rounded-full">
                       <Link href={contactHref}>Ask about {destination.name}</Link>
                     </Button>
                   }
@@ -347,7 +307,7 @@ export function DestinationDetail({ slug }: { slug: string }) {
             <Reveal className="mt-16 grid gap-6 border-t border-border pt-12 lg:mt-24 lg:grid-cols-12 lg:gap-16 lg:pt-16">
               <div className="lg:col-span-5">
                 <p className="text-eyebrow">Before you travel</p>
-                <h3 className="display-md mt-4 text-foreground">Travel notes</h3>
+                <h3 className="mt-3 text-2xl font-semibold tracking-tight text-foreground">Travel notes</h3>
               </div>
               <p className="max-w-2xl whitespace-pre-line text-base leading-relaxed text-muted-foreground lg:col-span-7">
                 {destination.travelNotes}
@@ -379,11 +339,11 @@ export function DestinationDetail({ slug }: { slug: string }) {
 
       {/* -------------------------------- FAQs ------------------------------- */}
       {destination.faqs.length > 0 && (
-        <section className="bg-background py-20 sm:py-24 lg:py-32">
-          <div className="container-wide grid gap-10 lg:grid-cols-12 lg:gap-16">
+        <section className="bg-surface py-16 md:py-28">
+          <div className="container-page grid gap-10 lg:grid-cols-12 lg:gap-16">
             <Reveal className="lg:col-span-5">
               <p className="text-eyebrow">FAQ</p>
-              <h2 className="display-lg mt-4 text-foreground">
+              <h2 className="mt-3 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
                 {destination.name} questions
               </h2>
             </Reveal>
@@ -410,7 +370,7 @@ export function DestinationDetail({ slug }: { slug: string }) {
       )}
 
       <section className="border-t border-border bg-background py-14 sm:py-16">
-        <div className="container-wide">
+        <div className="container-page">
           <LegalNotes keys={["notAffiliated", "noGuarantee", "governmentFeesSeparate"]} />
         </div>
       </section>
@@ -421,30 +381,22 @@ export function DestinationDetail({ slug }: { slug: string }) {
 function DestinationSkeleton() {
   return (
     <>
-      <section
-        className="relative flex min-h-[34rem] flex-col justify-end bg-ink-black sm:min-h-[40rem] lg:min-h-[46rem]"
-        aria-busy
-        aria-label="Loading destination"
-      >
-        <div className="container-wide pb-12 pt-10 sm:pb-14 lg:pb-20">
-          <Skeleton className="h-4 w-48 bg-white/10" />
-          <Skeleton className="mt-24 h-3.5 w-28 bg-white/10" />
-          <Skeleton className="mt-5 h-16 w-full max-w-xl bg-white/10 sm:h-24" />
-          <Skeleton className="mt-8 h-5 w-full max-w-lg bg-white/10" />
-          <Skeleton className="mt-3 h-5 w-3/4 max-w-md bg-white/10" />
-          <div className="mt-8 flex gap-3">
-            <Skeleton className="h-12 w-44 bg-white/10" />
-            <Skeleton className="h-12 w-44 bg-white/10" />
+      <section className="bg-background pb-16 pt-8" aria-busy aria-label="Loading destination">
+        <div className="container-page">
+          <Skeleton className="h-4 w-48" />
+          <div className="mx-auto mt-14 flex max-w-3xl flex-col items-center">
+            <Skeleton className="size-20 rounded-full" />
+            <Skeleton className="mt-6 h-14 w-full max-w-md" />
+            <Skeleton className="mt-4 h-5 w-full max-w-sm" />
+            <Skeleton className="mt-8 h-12 w-44 rounded-full" />
           </div>
         </div>
       </section>
-      <section className="bg-paper py-20 sm:py-24 lg:py-32">
-        <div className="container-wide">
-          <Skeleton className="h-3.5 w-24" />
-          <Skeleton className="mt-4 h-14 w-80 max-w-full" />
-          <div className="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3 lg:gap-6">
+      <section className="bg-surface py-16 md:py-28">
+        <div className="container-page">
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 lg:gap-6">
             {Array.from({ length: 3 }).map((_, i) => (
-              <Skeleton key={i} className="min-h-[22rem] rounded-2xl" />
+              <Skeleton key={i} className="min-h-[22rem] rounded-3xl" />
             ))}
           </div>
         </div>

@@ -464,27 +464,6 @@
   .animate-success-pop {
     animation: vd-success-pop 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
   }
-
-  /* The hero's passport paper: a faint fibrous tint, not a gradient
-     field. Two tiny repeating washes, both under 4% opacity. */
-  .passport-paper {
-    background-color: var(--surface);
-    background-image:
-      repeating-linear-gradient(
-        115deg,
-        rgb(23 20 26 / 0.022) 0px,
-        rgb(23 20 26 / 0.022) 1px,
-        transparent 1px,
-        transparent 7px
-      ),
-      repeating-linear-gradient(
-        -115deg,
-        rgb(23 20 26 / 0.016) 0px,
-        rgb(23 20 26 / 0.016) 1px,
-        transparent 1px,
-        transparent 9px
-      );
-  }
 }
 
 @keyframes vd-fade-up {
@@ -524,93 +503,45 @@
   }
 }
 
-/* ------------------------------ visa loader ------------------------------ */
-/* The stamp loader in `components/shared/visa-loader.tsx`. CSS rather than a
- * motion component so it can run inside a server-rendered `loading.tsx` with
- * no JavaScript on the page at all. */
+/* ------------------------------ logo pulse ------------------------------- */
+/* The loading state in `components/shared/visa-loader.tsx`: a calm breathing
+ * wordmark. CSS only, so it runs inside a server-rendered `loading.tsx`. */
 
-.vd-stamp-ring {
-  animation: vd-stamp-ring 3.2s linear infinite;
+.vd-pulse {
+  animation: vd-pulse 1.8s ease-in-out infinite;
 }
 
-.vd-stamp-press {
-  animation: vd-stamp-press 1.9s cubic-bezier(0.16, 1, 0.3, 1) infinite;
-}
-
-.vd-stamp-sweep {
-  animation: vd-stamp-sweep 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-}
-
-@keyframes vd-stamp-ring {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes vd-stamp-press {
+@keyframes vd-pulse {
   0%,
   100% {
-    transform: rotate(-6deg) scale(1);
-    opacity: 0.75;
+    opacity: 0.45;
   }
-  45% {
-    transform: rotate(-10deg) scale(0.92);
+  50% {
     opacity: 1;
-  }
-  60% {
-    transform: rotate(-4deg) scale(1.04);
-    opacity: 1;
-  }
-}
-
-@keyframes vd-stamp-sweep {
-  0% {
-    transform: translateX(-110%);
-  }
-  100% {
-    transform: translateX(320%);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  /* One slow pulse carries the same meaning without the movement. */
-  .vd-stamp-ring,
-  .vd-stamp-sweep {
-    animation: none;
-  }
-  .vd-stamp-press {
-    animation: vd-stamp-fade 2s ease-in-out infinite;
-  }
-  @keyframes vd-stamp-fade {
-    0%,
-    100% {
-      opacity: 0.55;
-    }
-    50% {
-      opacity: 1;
-    }
   }
 }
 
 /* ----------------------------- welcome splash ---------------------------- */
-/* See `components/marketing/welcome-splash.tsx`. The animation is the safety
- * net: it clears the overlay on its own, so a broken or slow bundle can never
- * leave someone staring at a locked screen. The script only shortens it. */
+/* See `components/marketing/welcome-splash.tsx`. Timeline (1.1s total): mark
+ * eases in 0-500ms, the line fills 150-800ms, the sheet fades 800-1100ms. The
+ * fade is the safety net: it clears the overlay on its own, so a broken or
+ * slow bundle can never leave anyone staring at a locked screen. */
 
 .vd-splash {
-  animation: vd-splash-out 0.4s ease 0.3s forwards;
-}
-
-.vd-splash[data-leaving] {
-  animation: vd-splash-out 0.4s ease forwards;
+  animation: vd-splash-out 300ms ease 800ms forwards;
 }
 
 .vd-splash-mark {
-  animation: vd-splash-in 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: vd-splash-in 500ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-/* Already welcomed this session — never paint it at all. Set by the blocking
- * head script before first paint, so there is no flash on a second page. */
+.vd-splash-line {
+  transform-origin: left center;
+  animation: vd-splash-fill 650ms cubic-bezier(0.45, 0, 0.2, 1) 150ms both;
+}
+
+/* Already welcomed this session, or motion is reduced: never paint it. Set by
+ * the blocking head script before first paint, so there is no flash. */
 html[data-welcomed] .vd-splash {
   display: none;
 }
@@ -618,11 +549,20 @@ html[data-welcomed] .vd-splash {
 @keyframes vd-splash-in {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: scale(0.96);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: scale(1);
+  }
+}
+
+@keyframes vd-splash-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
   }
 }
 
@@ -634,256 +574,32 @@ html[data-welcomed] .vd-splash {
   }
 }
 
+/* ---------------------------- route transitions -------------------------- */
+/* See `components/shared/route-progress.tsx` and the `template.tsx` files.
+ * Opacity only: a transform on an ancestor would turn it into the containing
+ * block for position:fixed descendants (booking action bar, mobile CTA bar). */
+
+.vd-page-enter {
+  animation: vd-page-enter 400ms ease-out both;
+}
+
+@keyframes vd-page-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .vd-splash-mark {
+  .vd-splash {
+    display: none;
+  }
+  .vd-page-enter {
     animation: none;
   }
-}
-
-
-/* ------------------------------ page transition --------------------------- */
-/* An aircraft crosses the screen on a flight arc and drags the page with it.
- * See components/marketing/flight-transition.tsx.
- *
- * Transform, opacity and one dash offset — nothing here reads or writes
- * layout, so the whole thing stays on the compositor even on a mid-range
- * phone, which is what most of VisaDrive's visitors are holding. */
-
-/* The sheet is 118% of the viewport so its curved edge is always crossing
- * the screen rather than sitting inside it, and the ellipse radius on the
- * leading side is what makes that edge read as a wake rather than a panel. */
-/* Width and corner radius are a pair, and getting them wrong leaves the page
- * showing through.
- *
- * A horizontal corner radius of R eats R of the sheet's width at the very top
- * and the very bottom — that is what makes the edge a curve — so the sheet
- * only truly covers `width x (1 - R)`. At 118% wide with R = 42% that was
- * 68vw of cover for a 100vw screen, and the two corners furthest from the
- * curve's apex were never covered at all. 135% at R = 20% covers 108vw at the
- * extremes, with the curve still 27vw deep. */
-.vd-flight-sheet {
-  width: 135%;
-}
-
-.vd-flight-sheet--cover {
-  border-radius: 0 20% 20% 0 / 0 50% 50% 0;
-  animation: vd-flight-cover 480ms cubic-bezier(0.65, 0, 0.35, 1) forwards;
-}
-
-.vd-flight-sheet--reveal {
-  border-radius: 20% 0 0 20% / 50% 0 0 50%;
-  animation: vd-flight-reveal 520ms cubic-bezier(0.65, 0, 0.35, 1) forwards;
-}
-
-/* Starts with the apex of the curve just off the left edge, ends with the
- * shallow corners past the right edge. */
-@keyframes vd-flight-cover {
-  from {
-    transform: translate3d(-104%, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-/* Starts shifted left by a corner's worth, so the now-curved left edge still
- * has its shallow corners off-screen and the first frame is a full cover. */
-@keyframes vd-flight-reveal {
-  from {
-    transform: translate3d(-24%, 0, 0);
-  }
-  to {
-    transform: translate3d(105%, 0, 0);
-  }
-}
-
-/* ---- the aircraft: constant rate across, eased climb and bank on top ---- */
-
-.vd-flight-x--in {
-  animation: vd-flight-x-in 480ms linear forwards;
-}
-
-.vd-flight-x--out {
-  animation: vd-flight-x-out 520ms linear forwards;
-}
-
-.vd-flight-y--in {
-  animation: vd-flight-y-in 480ms cubic-bezier(0.2, 0.75, 0.35, 1) forwards;
-}
-
-.vd-flight-y--out {
-  animation: vd-flight-y-out 520ms cubic-bezier(0.6, 0, 0.75, 0.3) forwards;
-}
-
-/* Climbing out of the lower left to the top of the arc, mid-screen. */
-@keyframes vd-flight-x-in {
-  from {
-    transform: translate3d(-24vw, 0, 0);
-  }
-  to {
-    transform: translate3d(46vw, 0, 0);
-  }
-}
-
-@keyframes vd-flight-y-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 20vh, 0) rotate(-17deg);
-  }
-  35% {
-    opacity: 1;
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, -8vh, 0) rotate(0deg);
-  }
-}
-
-/* ...and descending away to the right, ahead of the sheet it is pulling. */
-@keyframes vd-flight-x-out {
-  from {
-    transform: translate3d(46vw, 0, 0);
-  }
-  to {
-    transform: translate3d(124vw, 0, 0);
-  }
-}
-
-@keyframes vd-flight-y-out {
-  from {
-    opacity: 1;
-    transform: translate3d(0, -8vh, 0) rotate(0deg);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 18vh, 0) rotate(17deg);
-  }
-}
-
-/* ---- the route arc, drawn in under the aircraft and wiped out after ---- */
-
-.vd-flight-trail--in {
-  animation: vd-flight-trail-in 480ms cubic-bezier(0.2, 0.75, 0.35, 1) forwards;
-}
-
-.vd-flight-trail--out {
-  animation: vd-flight-trail-out 520ms ease-in forwards;
-}
-
-@keyframes vd-flight-trail-in {
-  from {
-    stroke-dashoffset: 100;
-    opacity: 0;
-  }
-  30% {
-    opacity: 1;
-  }
-  to {
-    stroke-dashoffset: 0;
-    opacity: 1;
-  }
-}
-
-@keyframes vd-flight-trail-out {
-  from {
-    stroke-dashoffset: 0;
-    opacity: 1;
-  }
-  to {
-    stroke-dashoffset: -100;
-    opacity: 0;
-  }
-}
-
-/* Asked for stillness: no flight, no sheet. The component declines to run at
- * all, and this is the backstop if it ever renders anyway. */
-@media (prefers-reduced-motion: reduce) {
-  .vd-flight-sheet--cover,
-  .vd-flight-sheet--reveal,
-  .vd-flight-x--in,
-  .vd-flight-x--out,
-  .vd-flight-y--in,
-  .vd-flight-y--out,
-  .vd-flight-trail--in,
-  .vd-flight-trail--out {
+  .vd-pulse {
     animation: none;
   }
-}
-
-/* --------------------------- hero entrance -------------------------------- */
-/* The hero is the first thing anyone sees, so its entrance is CSS rather than
- * JavaScript. A `motion` entrance renders at `opacity: 0` and cannot start
- * until the bundle has hydrated, which held the hero photograph — the largest
- * contentful paint on this page — invisible for a second longer than it took
- * to download. These start on the first painted frame.
- *
- * `--rise-delay` comes from the element, so the cascade is still staged. */
-
-[data-rise] {
-  animation: vd-rise 550ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-@keyframes vd-rise {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 18px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-.vd-hero-backdrop {
-  animation: vd-hero-backdrop-in 1100ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-@keyframes vd-hero-backdrop-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  [data-rise],
-  .vd-hero-backdrop {
-    animation: none;
-  }
-}
-
-@layer utilities {
-  /* Dashboard headings and figures: portal and CRM only. */
-  .font-dashboard {
-    font-family: var(--font-dashboard);
-    font-feature-settings: "ss01" 1, "cv11" 1;
-    letter-spacing: -0.02em;
-  }
-}
-
-/* ---------------------------------------------------------------------
-   Ambient drift.
-   Two soft fields that wander behind a section. Deliberately slow and
-   deliberately faint: this is atmosphere, and the moment it is legible
-   as a shape it has become decoration competing with the type. Removed
-   entirely under reduced motion rather than slowed down.
-   ------------------------------------------------------------------ */
-@keyframes vd-drift-a {
-  0%   { transform: translate3d(-6%, -4%, 0) scale(1); }
-  50%  { transform: translate3d(8%, 6%, 0) scale(1.12); }
-  100% { transform: translate3d(-6%, -4%, 0) scale(1); }
-}
-@keyframes vd-drift-b {
-  0%   { transform: translate3d(5%, 7%, 0) scale(1.08); }
-  50%  { transform: translate3d(-7%, -5%, 0) scale(1); }
-  100% { transform: translate3d(5%, 7%, 0) scale(1.08); }
-}
-@layer utilities {
-  .vd-drift-a { animation: vd-drift-a 26s ease-in-out infinite; will-change: transform; }
-  .vd-drift-b { animation: vd-drift-b 34s ease-in-out infinite; will-change: transform; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .vd-drift-a, .vd-drift-b { animation: none; }
 }

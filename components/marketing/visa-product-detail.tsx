@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useQuery } from "convex/react";
-import { ArrowRight, Check, ExternalLink, FileText, Info, SearchX } from "lucide-react";
+import { Check, ChevronRight, ExternalLink, Info, SearchX } from "lucide-react";
 
 import { api } from "@/convex/_generated/api";
 import {
@@ -14,7 +14,7 @@ import {
   standardPrice,
   type CatalogueProduct,
 } from "@/components/marketing/catalogue";
-import { DarkCrumbs } from "@/components/marketing/destination-detail";
+import { Crumbs } from "@/components/marketing/crumbs";
 import { LegalNotes } from "@/components/marketing/legal-notes";
 import { FadeIn, Reveal } from "@/components/marketing/reveal";
 import {
@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/shared/states";
 import { DemoContentBadge } from "@/components/shared/status-badge";
+import { useBottomBar } from "@/hooks/use-bottom-bar";
 import { formatDate } from "@/lib/helpers/format";
 import { formatMoney } from "@/lib/helpers/pricing";
 
@@ -76,9 +77,9 @@ const APPLIES_TO_LABELS: Record<string, string> = {
  * holds a value for it, and the `isDemoContent` flag puts a "Sample data"
  * badge directly beside the price it applies to.
  *
- * Layout: a dark typographic masthead (this product has no photograph of its
- * own, so it does not pretend to), then a paper ground where the editorial
- * column reads on the left and the price sheet stays in view on the right.
+ * Layout: a light, centred title block, then an editorial column on the left
+ * and a sticky summary card on the right. On mobile the summary collapses to a
+ * fixed bottom bar carrying the price and the primary CTA.
  */
 export function VisaProductDetail({
   destinationSlug,
@@ -87,6 +88,7 @@ export function VisaProductDetail({
   destinationSlug: string;
   slug: string;
 }) {
+  useBottomBar("lg");
   const product = useQuery(api.visaProducts.getBySlug, {
     destinationSlug,
     slug,
@@ -96,20 +98,20 @@ export function VisaProductDetail({
 
   if (product === null) {
     return (
-      <section className="bg-paper py-20 sm:py-24 lg:py-32">
-        <div className="container-wide">
+      <section className="bg-background py-16 md:py-28">
+        <div className="container-page">
           <EmptyState
             icon={SearchX}
             title="We could not find that visa"
             description="It may have been renamed or withdrawn from the catalogue."
             action={
               <div className="flex flex-col gap-3 sm:flex-row">
-                <Button asChild>
+                <Button asChild className="rounded-full">
                   <Link href={`/destinations/${destinationSlug}`}>
                     Back to destination
                   </Link>
                 </Button>
-                <Button asChild variant="outline">
+                <Button asChild variant="outline" className="rounded-full">
                   <Link href="/contact">Ask us about this visa</Link>
                 </Button>
               </div>
@@ -140,10 +142,10 @@ export function VisaProductDetail({
         </div>
       )}
 
-      {/* ----------------------------- masthead ----------------------------- */}
-      <section className="bg-ink-black">
-        <div className="container-wide pb-14 pt-10 sm:pb-16 lg:pb-24">
-          <DarkCrumbs
+      {/* ------------------------------ title ------------------------------ */}
+      <section className="bg-background pb-14 pt-8 sm:pb-16">
+        <div className="container-page">
+          <Crumbs
             items={[
               { label: "Destinations", href: "/destinations" },
               {
@@ -154,40 +156,40 @@ export function VisaProductDetail({
             ]}
           />
 
-          <FadeIn className="mt-14 sm:mt-20 lg:mt-24">
-            <p className="text-eyebrow-dark flex flex-wrap items-center gap-x-3 gap-y-2">
-              <span aria-hidden className="text-base leading-none">
+          <FadeIn className="mx-auto mt-10 max-w-3xl text-center sm:mt-14">
+            <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm font-medium text-muted-foreground">
+              <span aria-hidden className="text-xl leading-none">
                 {product.destination.flagEmoji}
               </span>
               {product.destination.name}
-              <span aria-hidden className="h-px w-6 bg-white/25" />
+              <span aria-hidden>·</span>
               {categoryLabel(product.category)}
               {product.visaType && (
                 <>
-                  <span aria-hidden className="size-1 rounded-full bg-brand" />
+                  <span aria-hidden>·</span>
                   {product.visaType}
                 </>
               )}
             </p>
 
-            <h1 className="display-xl mt-6 max-w-5xl text-paper">
+            <h1 className="mt-4 text-balance text-4xl font-semibold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
               {product.name}
             </h1>
-            <p className="mt-6 max-w-2xl text-base leading-relaxed text-white/60 sm:text-lg">
+            <p className="mt-4 text-lg leading-relaxed text-muted-foreground">
               {product.shortDescription}
             </p>
           </FadeIn>
         </div>
       </section>
 
-      <section className="bg-paper py-20 sm:py-24 lg:py-32">
-        <div className="container-wide grid gap-14 lg:grid-cols-12 lg:gap-16">
+      <section className="bg-surface py-16 pb-32 md:py-24 lg:pb-24">
+        <div className="container-page grid gap-14 lg:grid-cols-12 lg:gap-16">
           {/* ----------------------------- main ----------------------------- */}
           <div className="space-y-16 lg:col-span-7 lg:space-y-20 xl:col-span-8">
             {product.detailedDescription && (
               <Reveal>
                 <p className="text-eyebrow">Overview</p>
-                <h2 className="display-md mt-4 text-foreground">About this visa</h2>
+                <h2 className="mt-3 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">About this visa</h2>
                 <p className="mt-6 max-w-prose whitespace-pre-line text-base leading-relaxed text-muted-foreground sm:text-lg">
                   {product.detailedDescription}
                 </p>
@@ -197,24 +199,26 @@ export function VisaProductDetail({
             {product.requirements.length > 0 && (
               <Reveal>
                 <p className="text-eyebrow">Checklist</p>
-                <h2 className="display-md mt-4 text-foreground">
+                <h2 className="mt-3 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
                   Documents you will need
                 </h2>
                 <p className="mt-4 max-w-prose text-base leading-relaxed text-muted-foreground">
                   The checklist recorded for this visa. We review each document
                   before anything is submitted.
                 </p>
-                <ul className="mt-8 divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
+                <ul className="mt-8 divide-y divide-border overflow-hidden rounded-3xl border border-border bg-card">
                   {product.requirements.map((requirement) => {
                     const audience = APPLIES_TO_LABELS[requirement.appliesTo];
                     return (
                       <li key={requirement._id} className="flex gap-4 p-5 sm:p-6">
-                        <FileText
-                          className="mt-0.5 size-4 shrink-0 text-brand"
+                        <span
                           aria-hidden
-                        />
+                          className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-foreground"
+                        >
+                          <Check className="size-3.5" />
+                        </span>
                         <div className="min-w-0">
-                          <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
+                          <p className="flex flex-wrap items-center gap-2 text-base font-medium text-foreground">
                             {requirement.label}
                             {!requirement.isMandatory && (
                               <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
@@ -243,7 +247,7 @@ export function VisaProductDetail({
             {product.eligibilityNotes && (
               <Reveal>
                 <p className="text-eyebrow">Eligibility</p>
-                <h2 className="display-md mt-4 text-foreground">Who can apply</h2>
+                <h2 className="mt-3 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">Who can apply</h2>
                 <p className="mt-6 max-w-prose whitespace-pre-line text-base leading-relaxed text-muted-foreground sm:text-lg">
                   {product.eligibilityNotes}
                 </p>
@@ -252,8 +256,8 @@ export function VisaProductDetail({
 
             {product.importantInformation && (
               <Reveal>
-                <div className="flex items-start gap-4 rounded-2xl border border-border bg-card p-6 sm:p-7">
-                  <Info className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden />
+                <div className="flex items-start gap-4 rounded-3xl border border-border bg-card p-6 sm:p-7">
+                  <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
                   <div>
                     <h2 className="text-sm font-semibold text-foreground">
                       Important information
@@ -269,7 +273,7 @@ export function VisaProductDetail({
             {product.faqs.length > 0 && (
               <Reveal>
                 <p className="text-eyebrow">FAQ</p>
-                <h2 className="display-md mt-4 text-foreground">
+                <h2 className="mt-3 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
                   Questions about this visa
                 </h2>
                 <Accordion
@@ -303,14 +307,14 @@ export function VisaProductDetail({
           </div>
 
           {/* ---------------------------- sidebar ---------------------------- */}
-          <aside className="lg:col-span-5 xl:col-span-4">
+          <aside id="summary" className="scroll-mt-24 lg:col-span-5 xl:col-span-4">
             <div className="lg:sticky lg:top-28">
-              <div className="rounded-2xl border border-border bg-card p-6 elev-md sm:p-7">
+              <div className="rounded-3xl border border-border bg-card p-6 elev-sm sm:p-8">
                 {price !== null ? (
                   <>
-                    <p className="text-eyebrow">Price per traveller</p>
+                    <p className="text-sm text-muted-foreground">Price per traveller</p>
                     <p className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                      <span className="numeral text-5xl leading-none text-foreground">
+                      <span className="text-4xl font-semibold leading-none sm:text-5xl tracking-tight text-foreground">
                         {formatMoney(price, product.currency, "en-IN", {
                           hideDecimals: true,
                         })}
@@ -387,8 +391,8 @@ export function VisaProductDetail({
                   </>
                 ) : (
                   <>
-                    <p className="text-eyebrow">Price</p>
-                    <p className="display-md mt-3 text-foreground">
+                    <p className="text-sm text-muted-foreground">Price</p>
+                    <p className="mt-3 text-2xl font-semibold tracking-tight text-foreground">
                       Quoted on enquiry
                     </p>
                     <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
@@ -426,27 +430,21 @@ export function VisaProductDetail({
                   <Button
                     asChild
                     size="lg"
-                    className="h-12 w-full text-[15px] font-semibold"
+                    className="h-12 w-full rounded-full text-[15px] font-semibold"
                   >
                     <Link href={`/apply?product=${product._id}`}>
-                      Start your booking
-                      <ArrowRight className="size-4" aria-hidden />
+                      Book appointment
                     </Link>
                   </Button>
-                  <Button
-                    asChild
-                    size="lg"
-                    variant="outline"
-                    className="h-12 w-full text-[15px] font-semibold"
+                  <Link
+                    href={`/contact?destination=${encodeURIComponent(
+                      product.destination.name,
+                    )}&visa=${encodeURIComponent(product.name)}`}
+                    className="flex items-center justify-center gap-0.5 rounded-sm py-1 text-sm font-medium text-brand focus-brand hover:underline"
                   >
-                    <Link
-                      href={`/contact?destination=${encodeURIComponent(
-                        product.destination.name,
-                      )}&visa=${encodeURIComponent(product.name)}`}
-                    >
-                      Talk to an expert
-                    </Link>
-                  </Button>
+                    Talk to an expert
+                    <ChevronRight className="size-4" aria-hidden />
+                  </Link>
                 </div>
 
                 {product.officialSourceUrl && (
@@ -475,7 +473,7 @@ export function VisaProductDetail({
                   "Updates recorded in your dashboard",
                 ].map((item) => (
                   <li key={item} className="flex items-start gap-2.5">
-                    <Check className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden />
+                    <Check className="mt-0.5 size-4 shrink-0 text-foreground" aria-hidden />
                     {item}
                   </li>
                 ))}
@@ -484,6 +482,34 @@ export function VisaProductDetail({
           </aside>
         </div>
       </section>
+
+      {/* Mobile: the summary card is far down the page, so the price and the
+          primary action stay pinned to the bottom edge. */}
+      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">
+        <div className="container-page flex items-center justify-between gap-4 py-3">
+          <div className="min-w-0">
+            {price !== null ? (
+              <>
+                <p className="truncate text-lg font-semibold leading-tight tracking-tight text-foreground">
+                  {formatMoney(price, product.currency, "en-IN", {
+                    hideDecimals: true,
+                  })}
+                </p>
+                {product.isDemoContent ? (
+                  <DemoContentBadge className="mt-1" />
+                ) : (
+                  <p className="text-xs text-muted-foreground">per traveller</p>
+                )}
+              </>
+            ) : (
+              <p className="text-sm text-muted-foreground">Quoted on enquiry</p>
+            )}
+          </div>
+          <Button asChild size="lg" className="h-11 shrink-0 rounded-full px-6 font-semibold">
+            <Link href={`/apply?product=${product._id}`}>Book appointment</Link>
+          </Button>
+        </div>
+      </div>
     </>
   );
 }
@@ -500,25 +526,26 @@ function Row({ label, value }: { label: string; value: string }) {
 function ProductSkeleton() {
   return (
     <>
-      <section className="bg-ink-black" aria-busy aria-label="Loading visa">
-        <div className="container-wide pb-14 pt-10 sm:pb-16 lg:pb-24">
-          <Skeleton className="h-4 w-64 bg-white/10" />
-          <Skeleton className="mt-20 h-4 w-72 bg-white/10" />
-          <Skeleton className="mt-6 h-16 w-full max-w-2xl bg-white/10 sm:h-24" />
-          <Skeleton className="mt-6 h-5 w-full max-w-xl bg-white/10" />
+      <section className="bg-background pb-14 pt-8" aria-busy aria-label="Loading visa">
+        <div className="container-page">
+          <Skeleton className="h-4 w-64" />
+          <div className="mx-auto mt-14 flex max-w-3xl flex-col items-center">
+            <Skeleton className="h-4 w-56" />
+            <Skeleton className="mt-4 h-14 w-full max-w-xl" />
+            <Skeleton className="mt-4 h-5 w-full max-w-md" />
+          </div>
         </div>
       </section>
-      <section className="bg-paper py-20 sm:py-24 lg:py-32">
-        <div className="container-wide grid gap-14 lg:grid-cols-12 lg:gap-16">
+      <section className="bg-surface py-16 md:py-24">
+        <div className="container-page grid gap-14 lg:grid-cols-12 lg:gap-16">
           <div className="space-y-6 lg:col-span-7 xl:col-span-8">
             <Skeleton className="h-9 w-56" />
             <Skeleton className="h-4 w-full" />
             <Skeleton className="h-4 w-11/12" />
-            <Skeleton className="h-4 w-9/12" />
-            <Skeleton className="h-64 w-full rounded-2xl" />
+            <Skeleton className="h-64 w-full rounded-3xl" />
           </div>
           <div className="lg:col-span-5 xl:col-span-4">
-            <Skeleton className="h-[26rem] w-full rounded-2xl" />
+            <Skeleton className="h-[26rem] w-full rounded-3xl" />
           </div>
         </div>
       </section>

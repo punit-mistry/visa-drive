@@ -360,6 +360,74 @@ describe("saved travellers", () => {
   });
 });
 
+describe("customer email", () => {
+  test("a partner cannot use their own (partner-role) email as the customer", async () => {
+    const t = newTest();
+    const partner = await makePartner(t);
+    expect(
+      await codeOf(() =>
+        as(t, partner.login.clerkId).mutation(api.partnerBookings.upsertCustomer, {
+          fullName: "Priya Shah",
+          email: partner.login.email,
+        }),
+      ),
+    ).toBe("VALIDATION");
+  });
+});
+
+describe("saved travellers after submit", () => {
+  test("a new profile is refused with NOT_EDITABLE; one already on the booking may be refreshed", async () => {
+    const t = newTest();
+    const cat = await makeCatalogue(t);
+    const partner = await makePartner(t);
+    const { partnerCustomerId, applicationId } = await makeCustomerWithBooking(
+      t,
+      partner,
+      cat,
+    );
+    const asP = as(t, partner.login.clerkId);
+    const first = await asP.mutation(api.partnerBookings.upsertCustomerTraveller, {
+      partnerCustomerId,
+      ...TRAVELLER,
+    });
+    const second = await asP.mutation(api.partnerBookings.upsertCustomerTraveller, {
+      partnerCustomerId,
+      ...TRAVELLER,
+      firstName: "Ravi",
+      passportNumber: "N7654321",
+    });
+    await asP.mutation(api.partnerBookings.applySavedTravellers, {
+      applicationId,
+      travelerIds: [first.travelerId],
+    });
+    await t.run((ctx) =>
+      ctx.db.patch(applicationId, { status: "submitted", isDraft: false }),
+    );
+
+    expect(
+      await codeOf(() =>
+        asP.mutation(api.partnerBookings.applySavedTravellers, {
+          applicationId,
+          travelerIds: [second.travelerId],
+        }),
+      ),
+    ).toBe("NOT_EDITABLE");
+    await asP.mutation(api.partnerBookings.applySavedTravellers, {
+      applicationId,
+      travelerIds: [first.travelerId],
+    });
+
+    const applicants = await t.run((ctx) =>
+      ctx.db
+        .query("applicants")
+        .withIndex("by_applicationId", (q) => q.eq("applicationId", applicationId))
+        .collect(),
+    );
+    expect(applicants).toHaveLength(1);
+    await drainScheduled();
+  });
+});
+
 describe("partner cannot act as the office", () => {
   test("confirmAppointment is refused for a partner", async () => {
     const t = newTest();

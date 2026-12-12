@@ -37,6 +37,7 @@ export default async function SignInPage({
       </div>
 
       <SignIn
+        fallbackRedirectUrl="/go"
         appearance={{
           elements: {
             rootBox: "w-full",

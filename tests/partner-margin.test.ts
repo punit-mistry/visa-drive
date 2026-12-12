@@ -10,6 +10,7 @@ import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import {
   as,
+  codeOf,
   drainScheduled,
   makeApplication,
   makeCatalogue,
@@ -102,18 +103,26 @@ describe("partnerMargin never reaches the end traveller", () => {
     expect(page.page[0]).not.toHaveProperty("partnerMargin");
   });
 
-  test("getDraft and listMyDrafts drop it for the traveller", async () => {
+  test("a partner's draft is not listed for the traveller and getDraft is FORBIDDEN", async () => {
     const t = newTest();
     const { traveller, applicationId } = await setup(t, { draft: true });
     const asTraveller = as(t, traveller.clerkId);
 
-    const draft = await asTraveller.query(api.applications.getDraft, { applicationId });
-    expect(draft.application._id).toBe(applicationId);
-    expect(draft.application).not.toHaveProperty("partnerMargin");
+    expect(await codeOf(() => asTraveller.query(api.applications.getDraft, { applicationId }))).toBe(
+      "FORBIDDEN",
+    );
+    expect(await asTraveller.query(api.applications.listMyDrafts, {})).toHaveLength(0);
+  });
 
-    const drafts = await asTraveller.query(api.applications.listMyDrafts, {});
-    expect(drafts).toHaveLength(1);
-    expect(drafts[0]).not.toHaveProperty("partnerMargin");
+  test("a partner whose own account owns the draft can still read it and keeps the margin", async () => {
+    const t = newTest();
+    const { login, applicationId } = await setup(t, { draft: true });
+    await t.run((ctx) => ctx.db.patch(applicationId, { userId: login.id }));
+
+    const draft = await as(t, login.clerkId).query(api.applications.getDraft, {
+      applicationId,
+    });
+    expect(draft.application.partnerMargin?.marginAmount).toBe(100_000);
   });
 
   test("the partner who placed the booking still sees it", async () => {

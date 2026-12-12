@@ -1,6 +1,6 @@
 "use client";
 
-import { Mail, MapPin, Phone } from "lucide-react";
+import { ChevronRight, Mail, MapPin, MessageCircle, Phone } from "lucide-react";
 
 import { WhatsAppButton } from "@/components/shared/whatsapp-button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -47,6 +47,77 @@ export function ContactDetails({
     },
   ];
 
+  if (layout === "rows") {
+    const rows = [
+      {
+        icon: MessageCircle,
+        label: "WhatsApp",
+        value: "Message us",
+        href: `https://wa.me/${phoneDigits(settings.whatsapp)}?text=${encodeURIComponent(
+          "Hi VisaDrive, I would like help with a visa application.",
+        )}`,
+        external: true,
+      },
+      {
+        icon: Phone,
+        label: "Call",
+        value: settings.phoneDisplay,
+        href: `tel:+${phoneDigits(settings.phone)}`,
+      },
+      {
+        icon: Mail,
+        label: "Email",
+        value: settings.email,
+        href: `mailto:${settings.email}`,
+      },
+      {
+        icon: MapPin,
+        label: "Visit",
+        value: settings.address,
+        href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(settings.address)}`,
+        external: true,
+      },
+    ];
+    return (
+      <div className={className}>
+        <ul className="space-y-3">
+          {rows.map((row) => (
+            <li key={row.label}>
+              <a
+                href={row.href}
+                {...(row.external
+                  ? { target: "_blank", rel: "noopener noreferrer" }
+                  : {})}
+                className="group flex items-center gap-4 rounded-3xl border border-border bg-card p-5 transition-shadow duration-300 hover:elev-sm focus-brand motion-reduce:transition-none"
+              >
+                <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-surface text-foreground">
+                  <row.icon className="size-5" aria-hidden />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm text-muted-foreground">
+                    {row.label}
+                  </span>
+                  <span className="mt-0.5 block break-words text-base font-medium text-foreground sm:text-lg">
+                    {row.value}
+                  </span>
+                </span>
+                <ChevronRight
+                  className="size-5 shrink-0 text-muted-foreground transition-transform duration-300 group-hover:translate-x-0.5"
+                  aria-hidden
+                />
+              </a>
+            </li>
+          ))}
+        </ul>
+        {settings.businessHours && (
+          <p className="mt-5 px-2 text-sm text-muted-foreground">
+            {settings.businessHours}
+          </p>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className={className}>
       <ul
@@ -54,7 +125,6 @@ export function ContactDetails({
           layout === "grid" &&
             "grid gap-px overflow-hidden rounded-2xl border border-border bg-border sm:grid-cols-3",
           layout === "stack" && "space-y-5",
-          layout === "rows" && "border-t border-ink-black/12",
         )}
       >
         {items.map((item) => (
@@ -63,16 +133,9 @@ export function ContactDetails({
             className={cn(
               layout === "grid" && "bg-card p-5",
               layout === "stack" && "flex items-start gap-3.5",
-              layout === "rows" &&
-                "grid items-baseline gap-1 border-b border-ink-black/12 py-5 sm:grid-cols-[6.5rem_minmax(0,1fr)] sm:gap-6",
             )}
           >
-            {layout === "rows" ? (
-              <>
-                <p className="text-eyebrow">{item.label}</p>
-                <ContactValue item={item} large />
-              </>
-            ) : layout === "grid" ? (
+            {layout === "grid" ? (
               <>
                 <span className="inline-flex size-9 items-center justify-center rounded-lg border border-border bg-surface text-brand">
                   <item.icon className="size-4" aria-hidden />
@@ -111,7 +174,6 @@ export function ContactDetails({
 function ContactValue({
   item,
   className,
-  large = false,
 }: {
   item: {
     value: string;
@@ -120,10 +182,9 @@ function ContactValue({
     secondaryHref?: string;
   };
   className?: string;
-  large?: boolean;
 }) {
   return (
-    <div className={cn(large ? "text-base sm:text-lg" : "text-sm", className)}>
+    <div className={cn("text-sm", className)}>
       {item.href ? (
         <a
           href={item.href}
@@ -132,7 +193,7 @@ function ContactValue({
           {item.value}
         </a>
       ) : (
-        <span className={large ? "text-foreground" : "text-muted-foreground"}>
+        <span className="text-muted-foreground">
           {item.value}
         </span>
       )}

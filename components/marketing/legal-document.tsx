@@ -53,29 +53,19 @@ export function LegalDocument({
   return (
     <>
       {/* The header is fixed, so the masthead carries its own clearance. */}
-      <section className="border-b border-border bg-paper pb-12 pt-14 sm:pb-16 sm:pt-16 lg:pb-20 lg:pt-20">
+      <section className="bg-background pb-12 pt-20 md:pb-16 md:pt-28">
         <div className="container-page">
-          <FadeIn>
-            <Crumbs items={[{ label: crumbLabel }]} />
-            <p className="text-eyebrow mt-10 sm:mt-12">Legal</p>
-            <h1 className="display-xl mt-4 max-w-4xl text-foreground">
+          <FadeIn className="mx-auto max-w-2xl text-center">
+            <Crumbs items={[{ label: crumbLabel }]} className="[&>ol]:justify-center" />
+            <h1 className="mt-10 text-balance text-4xl font-semibold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
               {title}
             </h1>
-          </FadeIn>
-
-          <FadeIn
-            delay={0.08}
-            className="mt-8 grid gap-6 border-t border-border pt-6 lg:mt-12 lg:grid-cols-12 lg:gap-14"
-          >
-            <p className="max-w-[62ch] text-base leading-relaxed text-muted-foreground sm:text-lg lg:col-span-8">
+            <p className="mt-5 text-lg leading-relaxed text-muted-foreground">
               {intro}
             </p>
             {lastUpdated && (
-              <p className="text-sm text-muted-foreground lg:col-span-4 lg:text-right">
-                <span className="text-eyebrow block">Last updated</span>
-                <span className="mt-1.5 block font-medium text-foreground">
-                  {lastUpdated}
-                </span>
+              <p className="mt-4 text-sm text-muted-foreground">
+                Last updated {lastUpdated}
               </p>
             )}
           </FadeIn>
@@ -99,7 +89,7 @@ export function LegalDocument({
         </div>
       )}
 
-      <section className="bg-background py-12 sm:py-16 lg:py-24">
+      <section className="border-t border-border bg-background py-12 sm:py-16 lg:py-20">
         <div className="container-page grid gap-12 lg:grid-cols-12 lg:gap-16">
           <nav
             aria-label="On this page"
@@ -145,7 +135,7 @@ export function LegalDocument({
           </nav>
 
           <div className="lg:col-span-8 xl:col-span-9">
-            <div className="max-w-[46rem]">
+            <div className="max-w-2xl">
               {sections.map((section, index) => (
                 <section
                   key={section.id}
@@ -161,7 +151,7 @@ export function LegalDocument({
                   </p>
                   <h2
                     id={`${section.id}-heading`}
-                    className="display-md mt-2 text-foreground"
+                    className="mt-2 text-2xl font-semibold tracking-tight text-foreground"
                   >
                     {section.heading}
                   </h2>
@@ -170,7 +160,7 @@ export function LegalDocument({
                     {section.body?.map((paragraph, paragraphIndex) => (
                       <p
                         key={`${section.id}-${paragraphIndex}`}
-                        className="text-[1.0625rem] leading-[1.75] text-foreground/80"
+                        className="text-[1.0625rem] leading-[1.8] text-foreground/80"
                       >
                         {paragraph}
                       </p>
@@ -203,11 +193,11 @@ export function LegalDocument({
                 </p>
                 <h2
                   id="contact-us-heading"
-                  className="display-md mt-2 text-foreground"
+                  className="mt-2 text-2xl font-semibold tracking-tight text-foreground"
                 >
                   Contact us about this policy
                 </h2>
-                <p className="mt-5 text-[1.0625rem] leading-[1.75] text-foreground/80">
+                <p className="mt-5 text-[1.0625rem] leading-[1.8] text-foreground/80">
                   Questions about this page, or a request about your personal
                   information, can go to the team directly.
                 </p>

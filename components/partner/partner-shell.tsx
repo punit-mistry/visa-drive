@@ -230,9 +230,6 @@ function PlainShell({ children }: { children: React.ReactNode }) {
         <div className="container-page flex h-16 items-center justify-between">
           <Logo size="md" href="/" />
           <div className="flex items-center gap-2">
-            <Button asChild variant="ghost" size="sm">
-              <Link href="/dashboard">My portal</Link>
-            </Button>
             <UserButton
               appearance={{ elements: { avatarBox: "size-8" } }}
               userProfileUrl="/dashboard/profile"

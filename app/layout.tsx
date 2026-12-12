@@ -1,7 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import { Bricolage_Grotesque, Manrope } from "next/font/google";
+import { Suspense } from "react";
 
-import { FlightTransition } from "@/components/marketing/flight-transition";
+import { RouteProgress } from "@/components/shared/route-progress";
 import { ThemeProvider } from "@/components/providers/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { SITE } from "@/lib/constants/site";
@@ -106,10 +107,10 @@ export default function RootLayout({
           disableTransitionOnChange
         >
           {children}
-          {/* Mounted at the root, not in the marketing layout: it has to
-              outlive the navigation it is animating. It installs nothing
-              while the visitor is inside the portal or the CRM. */}
-          <FlightTransition />
+          {/* Mounted at the root so it outlives each navigation. */}
+          <Suspense fallback={null}>
+            <RouteProgress />
+          </Suspense>
           <Toaster
             position="top-right"
             richColors

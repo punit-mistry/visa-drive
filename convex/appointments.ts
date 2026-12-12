@@ -3,6 +3,7 @@ import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { mutation } from "./_generated/server";
 import {
+  assertNotManagedByAgent,
   authError,
   requireApplicationAccess,
   requireBookingEditor,
@@ -175,6 +176,7 @@ export const setAppointmentPreferences = mutation({
       ctx,
       args.applicationId,
     );
+    await assertNotManagedByAgent(ctx, application, viaPartner);
 
     if (
       application.appointment?.status === "confirmed" ||

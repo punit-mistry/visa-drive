@@ -35,6 +35,7 @@ import { friendlyError } from "@/lib/helpers/error-messages";
 import { AppointmentStatusCard } from "@/components/booking/appointment-status-card";
 import { AppointmentPreferencesForm } from "@/components/booking/appointment-preferences-form";
 import { PortalCredentialsForm } from "@/components/booking/portal-credentials-form";
+import { NextStepsCard } from "@/components/booking/next-steps-card";
 
 function param(value: string | string[] | undefined): string {
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
@@ -44,6 +45,9 @@ export default function ApplicationDetailPage() {
   const applicationId = param(useParams().applicationId) as Id<"applications">;
   const detail = useQuery(api.applications.getMine, { applicationId });
   const uploader = useDocumentUpload({ applicationId });
+  const credentials = useQuery(api.appointmentCredentials.getSummary, {
+    target: { kind: "application", applicationId },
+  });
   const cancel = useMutation(api.applications.cancelMine);
   const setPreferences = useMutation(api.appointments.setAppointmentPreferences);
   const [editingDates, setEditingDates] = useState(false);
@@ -158,6 +162,15 @@ export default function ApplicationDetailPage() {
         />
       )}
 
+      {canManageCredentials && (
+        <NextStepsCard
+          applicationId={applicationId}
+          application={application}
+          canUpload={config.customerCanUpload}
+          canEditTrip={config.customerCanUpload}
+        />
+      )}
+
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           {canEditDates && (
@@ -190,7 +203,8 @@ export default function ApplicationDetailPage() {
             </Card>
           )}
 
-          {canManageCredentials && (
+          {/* Until a login is saved it lives in the Next steps card above. */}
+          {canManageCredentials && credentials?.exists === true && (
             <Card>
               <CardHeader>
                 <CardTitle>Appointment portal login</CardTitle>

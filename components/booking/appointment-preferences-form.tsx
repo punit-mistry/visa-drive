@@ -5,6 +5,7 @@ import { CheckCircle2, Loader2, Lock, Save } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { ActionBar } from "@/components/booking/action-bar";
 import { AppointmentDatePicker } from "@/components/booking/appointment-date-picker";
 import {
   VisaRejectionQuestion,
@@ -66,6 +67,8 @@ export interface AppointmentPreferencesFormProps {
   saveLabel?: string;
   /** Rendered to the left of the save button (e.g. a wizard Back button). */
   secondaryAction?: React.ReactNode;
+  /** Pin the action row to the bottom of the viewport on mobile. Default false. */
+  pinnedActions?: boolean;
   className?: string;
 }
 
@@ -80,6 +83,7 @@ export function AppointmentPreferencesForm({
   includeRejection = true,
   saveLabel = "Save dates",
   secondaryAction,
+  pinnedActions = false,
   className,
 }: AppointmentPreferencesFormProps) {
   const toState = React.useCallback(
@@ -218,21 +222,21 @@ export function AppointmentPreferencesForm({
         )}
 
         {!isLocked && (
-          <div className="flex flex-col-reverse gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
+          <ActionBar pinned={pinnedActions}>
             <div>{secondaryAction}</div>
-            <div className="flex items-center gap-3 sm:justify-end">
+            <div className="flex items-center gap-3">
               {dirty ? (
-                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
                   <span className="size-1.5 rounded-full bg-warning" aria-hidden />
                   Unsaved changes
                 </span>
               ) : (
-                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
                   <CheckCircle2 className="size-3.5 text-success" aria-hidden />
                   Saved
                 </span>
               )}
-              <Button onClick={save} disabled={saving} size="lg" className="sm:min-w-44">
+              <Button onClick={save} disabled={saving} size="lg" className="rounded-full sm:min-w-44">
                 {saving ? (
                   <Loader2 className="size-4 animate-spin" aria-hidden />
                 ) : (
@@ -241,7 +245,7 @@ export function AppointmentPreferencesForm({
                 {saveLabel}
               </Button>
             </div>
-          </div>
+          </ActionBar>
         )}
       </div>
     </div>

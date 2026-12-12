@@ -40,6 +40,7 @@ import {
   PaymentRecordStatusBadge,
   PartnerStatusBadge,
   PaymentStatusBadge,
+  ToneBadge,
 } from "@/components/shared/status-badge";
 import { StatusTimeline } from "@/components/shared/status-timeline";
 import { DetailSkeleton, EmptyState, ErrorState } from "@/components/shared/states";
@@ -123,7 +124,25 @@ export default function AdminApplicationDetailPage() {
     (canUpdateStatus &&
       !!currentUser &&
       application.assignedAgentId === currentUser._id);
-  const transitions = force
+  // A direct booking is submitted before the customer has given their portal
+  // login or uploaded documents; say so, so nobody waits on a file that is
+  // not coming. Documents are approximate: required slots less files held.
+  const awaitingCustomer = !application.isDraft && !application.partnerId;
+  const loginMissing = awaitingCustomer && !application.portalCredentialId;
+  const documentsMissing = awaitingCustomer
+    ? Math.max(
+        0,
+        application.documentsRequiredCount -
+          detail.documents.filter(
+            (d) =>
+              d.isCurrent &&
+              d.status !== "rejected" &&
+              d.documentKey !== "final_visa_document",
+          ).length,
+      )
+    : 0;
+  // A draft can only be cancelled by staff; the override is never offered.
+  const transitions = force && currentStatus !== "draft"
     ? APPLICATION_STATUSES.filter((value) => value !== currentStatus)
     : (detail.allowedTransitions as ApplicationStatus[]);
 
@@ -215,6 +234,13 @@ export default function AdminApplicationDetailPage() {
         )}
         <ApplicationStatusBadge status={currentStatus} />
         <PaymentStatusBadge status={application.paymentStatus as PaymentStatusValue} />
+        {loginMissing && <ToneBadge label="Portal login missing" tone="warning" />}
+        {documentsMissing > 0 && (
+          <ToneBadge
+            label={`${documentsMissing} ${documentsMissing === 1 ? "document" : "documents"} missing`}
+            tone="warning"
+          />
+        )}
         <span className="text-xs text-muted-foreground">
           Created {formatDateTime(application.createdAt)}
           {application.submittedAt
@@ -543,6 +569,7 @@ export default function AdminApplicationDetailPage() {
                   </Label>
                 </div>
 
+                {currentStatus !== "draft" && (
                 <div className="flex items-start gap-3">
                   <Checkbox
                     id="forceStatus"
@@ -559,6 +586,7 @@ export default function AdminApplicationDetailPage() {
                     </p>
                   </div>
                 </div>
+                )}
 
                 <Button
                   onClick={saveStatus}

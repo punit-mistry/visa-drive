@@ -27,7 +27,7 @@
     "lucide-react": "^1.66.0",
     "motion": "^14.9.0",
     "nanoid": "^6.0.2",
-    "next": "16.4.4",
+    "next": "^16.5.1",
     "next-themes": "^0.4.6",
     "radix-ui": "^1.8.1",
     "razorpay": "^2.9.8",
@@ -61,7 +61,7 @@
     "@types/react-dom": "^19",
     "convex-test": "^0.0.38",
     "eslint": "^9",
-    "eslint-config-next": "16.4.4",
+    "eslint-config-next": "^16.5.1",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vitest": "^3.2.7"

@@ -26,6 +26,7 @@ import {
   type CatalogueFixture,
   type T,
   type UserFixture,
+  seededApplicantId,
 } from "./harness";
 
 type Appointment = NonNullable<Doc<"applications">["appointment"]>;
@@ -261,6 +262,7 @@ describe("submitting with an appointment", () => {
     });
     await signedIn.mutation(api.applicants.upsert, {
       applicationId,
+      applicantId: await seededApplicantId(t, applicationId),
       data: { firstName: "Asha", lastName: "Mehta", isPrimary: true },
     });
     return { t, signedIn, applicationId, cat };

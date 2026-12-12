@@ -106,7 +106,7 @@ export function EnquiryForm() {
 
   if (reference) {
     return (
-      <div className="rounded-2xl border border-border bg-card p-6 sm:p-8 elev-md">
+      <div className="rounded-3xl border border-border bg-card p-6 sm:p-10 elev-sm">
         <span className="inline-flex size-11 items-center justify-center rounded-xl border border-success/25 bg-success-soft text-success">
           <CircleCheck className="size-5" aria-hidden />
         </span>
@@ -137,7 +137,7 @@ export function EnquiryForm() {
       <form
         onSubmit={form.handleSubmit(onSubmit)}
         noValidate
-        className="rounded-2xl border border-border bg-card p-6 sm:p-8 elev-md"
+        className="rounded-3xl border border-border bg-card p-6 sm:p-10 elev-sm"
       >
         <div className="grid gap-5 sm:grid-cols-2">
           <FormField
@@ -370,7 +370,7 @@ export function EnquiryForm() {
             type="submit"
             size="lg"
             disabled={form.formState.isSubmitting}
-            className="w-full sm:w-auto"
+            className="w-full rounded-full sm:w-auto"
           >
             {form.formState.isSubmitting && (
               <Loader2 className="size-4 animate-spin" aria-hidden />

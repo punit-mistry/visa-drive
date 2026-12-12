@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { mutation, query } from "./_generated/server";
-import { authError, requireUser } from "./lib/auth";
+import { assertNotManagedByAgent, authError, requireUser } from "./lib/auth";
 import { applyTravelerToApplication } from "./lib/travellers";
 import { APPLICATION_STATUS_CONFIG } from "../lib/constants/statuses";
 import type { ApplicationStatus } from "../lib/constants/statuses";
@@ -174,6 +174,7 @@ export const applyToApplication = mutation({
     if (application.userId !== user._id) {
       authError("FORBIDDEN", "You do not have access to this application.");
     }
+    await assertNotManagedByAgent(ctx, application, false);
 
     const config =
       APPLICATION_STATUS_CONFIG[application.status as ApplicationStatus];
@@ -181,6 +182,16 @@ export const applyToApplication = mutation({
       throw new ConvexError({
         code: "APPLICATION_LOCKED",
         message: "This application can no longer be edited.",
+      });
+    }
+
+    // Price is frozen at submit: a saved profile may fill an existing traveller
+    // but not add a new one.
+    if (!application.isDraft && !args.applicantId) {
+      throw new ConvexError({
+        code: "NOT_EDITABLE",
+        message:
+          "Your booking is submitted. To add or remove a traveller, contact VisaDrive.",
       });
     }
 

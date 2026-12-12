@@ -66,7 +66,7 @@ export function ScrollToTop() {
       aria-hidden={!visible}
       tabIndex={visible ? 0 : -1}
       className={cn(
-        "fixed bottom-[5.5rem] right-5 z-40 flex size-11 items-center justify-center rounded-full",
+        "float-lift fixed bottom-[5.5rem] right-5 z-40 flex size-11 items-center justify-center rounded-full",
         "border border-border bg-card/90 text-foreground backdrop-blur-sm elev-md",
         "transition-all duration-300 hover:border-border-strong hover:bg-card focus-brand print:hidden",
         visible
